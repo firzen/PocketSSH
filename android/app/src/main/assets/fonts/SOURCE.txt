@@ -1,0 +1,4 @@
+Noto Sans Mono CJK SC (Regular and Bold)
+Source: https://github.com/notofonts/noto-cjk/tree/main/Sans/Mono
+License: SIL Open Font License 1.1; see OFL.txt in this directory.
+Fonts are included unmodified. Downloaded 2026-12-02.

@@ -1,6 +1,8 @@
 > 历史 Flutter 阶段资料：2026-12-02 起迁移为 Rust + 原生界面，本文不代表当前实现状态。参见 README 和 native-migration.md。
 
-# S3 加密同步（当前实现）
+# S3 加密同步（旧快照格式）
+
+当前实现已改为单份 `workspace.enc`，说明见 `native-migration.md` 的「当前同步方式」。本文保留旧格式迁移依据。
 
 同步按钮打开配置。完整 Endpoint 支持 `https://bucket.s3.region.example.com` 和
 `https://s3.region.example.com/bucket`。无法解析的 S3 API 域名可在高级设置填写

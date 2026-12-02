@@ -20,10 +20,12 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 quick-xml = { version = "0.38", features = ["serialize"] }
 url = "2"
 chrono = "0.4"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros", "fs"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 vt100 = "0.16"
 jni = "0.21"
+russh-sftp = "4.0.0"
 
 [dev-dependencies]
 rand10 = { package = "rand", version = "0.10" }
+tokio = { version = "1", features = ["process"] }

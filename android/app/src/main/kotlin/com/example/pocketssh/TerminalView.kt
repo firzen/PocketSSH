@@ -6,9 +6,10 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Typeface
 import android.text.InputType
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -24,13 +25,57 @@ class TerminalView(context: Context) : View(context) {
     var scroll: (Int) -> Unit = {}
     private var startY=0f
     private var dragging=false
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE; textSize = 14 * resources.displayMetrics.scaledDensity }
-    private val cellWidth get() = paint.measureText("M")
-    private val cellHeight get() = paint.fontSpacing
+    private var scalingGesture=false
+    private var lastRows=0
+    private var lastCols=0
+    var fontSizeChanged: (Float) -> Unit = {}
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = TerminalFonts.face(context,TerminalFonts.DEFAULT)
+        val fontSp = if (resources.configuration.smallestScreenWidthDp < 600) 11f else 14f
+        textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,fontSp,resources.displayMetrics)
+    }
+    var fontSizeSp = if (resources.configuration.smallestScreenWidthDp < 600) 11f else 14f
+        set(value) {
+            if(!value.isFinite()) return
+            val next=value.coerceIn(7f,28f)
+            if(next==field) return
+            field=next
+            paint.textSize=android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,next,resources.displayMetrics)
+            updateTerminalSize(width,height);invalidate();fontSizeChanged(next)
+        }
+    private var regularTypeface=TerminalFonts.face(context,TerminalFonts.DEFAULT)
+    private var boldTypeface=TerminalFonts.face(context,TerminalFonts.DEFAULT,true)
+    private val themeBackground=0x12151c
+    private val themeForeground=0xe5e5e5
+    fun configureStyle(family:String) {
+        regularTypeface=TerminalFonts.face(context,family)
+        boldTypeface=TerminalFonts.face(context,family,true)
+        paint.typeface=regularTypeface
+        setBackgroundColor(Color.BLACK or themeBackground);updateTerminalSize(width,height);invalidate()
+    }
+    private fun themedColor(value:Int) = Color.BLACK or when(value) { 0x12151c -> themeBackground;0xe5e5e5 -> themeForeground;else -> value }
+    private val scaleDetector=ScaleGestureDetector(context,object:ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector:ScaleGestureDetector):Boolean {
+            fontSizeSp *= detector.scaleFactor
+            return true
+        }
+    }).apply { isQuickScaleEnabled=false }
+    // Grid metrics must not depend on the bold/underline state of the last cell.
+    private val metricsPaint = Paint(paint)
+    private var cellWidth = metricsPaint.measureText("M")
+    private var cellHeight = metricsPaint.fontSpacing
+    private fun updateGridMetrics() {
+        metricsPaint.set(paint)
+        metricsPaint.typeface=regularTypeface
+        metricsPaint.isFakeBoldText=false
+        metricsPaint.isUnderlineText=false
+        cellWidth=metricsPaint.measureText("M")
+        cellHeight=metricsPaint.fontSpacing
+    }
     private var composing = ""
     init {
         isFocusable = true; isFocusableInTouchMode = true
-        setBackgroundColor(Color.rgb(18,21,28))
+        setBackgroundColor(Color.rgb(17,20,24))
         setOnClickListener { requestFocus(); (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(this,InputMethodManager.SHOW_IMPLICIT) }
         setOnLongClickListener {
             PopupMenu(context,this).apply {
@@ -44,19 +89,48 @@ class TerminalView(context: Context) : View(context) {
             }; true
         }
     }
-    override fun onTouchEvent(event:android.view.MotionEvent):Boolean {
+    override fun performClick():Boolean = super.performClick()
+    private fun cancelTouch(event:MotionEvent) {
+        val cancel=MotionEvent.obtain(event)
+        cancel.action=MotionEvent.ACTION_CANCEL
+        super.onTouchEvent(cancel);cancel.recycle();isPressed=false;cancelLongPress()
+    }
+    override fun onTouchEvent(event:MotionEvent):Boolean {
+        if(event.actionMasked==MotionEvent.ACTION_DOWN) {
+            startY=event.y;dragging=false;scalingGesture=false
+        }
+        scaleDetector.onTouchEvent(event)
+        if(event.pointerCount>1 && !scalingGesture) {
+            scalingGesture=true;cancelTouch(event)
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        // Consume through the last finger lifting, so zoom cannot scroll or open the keyboard.
+        if(scalingGesture) {
+            if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL) parent?.requestDisallowInterceptTouchEvent(false)
+            return true
+        }
         when(event.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> { startY=event.y;dragging=false }
-            android.view.MotionEvent.ACTION_MOVE -> {
+            MotionEvent.ACTION_MOVE -> {
                 val lines=((event.y-startY)/cellHeight).toInt()
-                if(lines!=0) { dragging=true;isPressed=false;cancelLongPress();startY=event.y;scroll(lines) }
+                if(lines!=0) {
+                    if(!dragging) cancelTouch(event)
+                    dragging=true;startY=event.y;scroll(lines)
+                }
+                if(dragging) return true
             }
-            android.view.MotionEvent.ACTION_UP -> if(dragging) { isPressed=false;return true }
+            MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> if(dragging) return true
         }
         return super.onTouchEvent(event)
     }
+    private fun updateTerminalSize(w:Int,h:Int) {
+        updateGridMetrics()
+        if(w<=0 || h<=0) return
+        val rows=(h/cellHeight).toInt().coerceIn(2,120)
+        val cols=(w/cellWidth).toInt().coerceIn(10,300)
+        if(rows!=lastRows || cols!=lastCols) { lastRows=rows;lastCols=cols;resize(rows,cols) }
+    }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
-        resize((h/cellHeight).toInt().coerceIn(2,120),(w/cellWidth).toInt().coerceIn(10,300))
+        updateTerminalSize(w,h)
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -64,22 +138,23 @@ class TerminalView(context: Context) : View(context) {
         if (cells != null) for (i in 0 until cells.length()) {
             val cell = cells.getJSONArray(i); val x = cell.getInt(1)*cellWidth; val y = cell.getInt(0)*cellHeight
             val width = cellWidth * if (cell.optBoolean(7)) 2 else 1
-            paint.color = Color.BLACK or cell.getInt(4); canvas.drawRect(x,y,x+width,y+cellHeight,paint)
-            paint.color = Color.BLACK or cell.getInt(3); paint.isFakeBoldText = cell.optBoolean(5); paint.isUnderlineText = cell.optBoolean(6)
-            canvas.drawText(cell.getString(2),x,y-paint.fontMetrics.ascent,paint)
+            paint.color = themedColor(cell.getInt(4)); canvas.drawRect(x,y,x+width,y+cellHeight,paint)
+            paint.color = themedColor(cell.getInt(3)); paint.typeface=if(cell.optBoolean(5)) boldTypeface else regularTypeface
+            paint.isFakeBoldText = false; paint.isUnderlineText = cell.optBoolean(6)
+            canvas.drawText(cell.getString(2),x,y-metricsPaint.fontMetrics.ascent,paint)
         }
-        paint.isFakeBoldText = false; paint.isUnderlineText = false
+        paint.typeface=regularTypeface;paint.isFakeBoldText = false; paint.isUnderlineText = false
         val cursor = snapshot.optJSONArray("cursor")
         if (!snapshot.optBoolean("hideCursor") && cursor != null) {
             val x = cursor.getInt(1)*cellWidth; val y = cursor.getInt(0)*cellHeight
             paint.color = Color.rgb(120,230,190);paint.style = Paint.Style.STROKE
             canvas.drawRect(x,y,x+cellWidth,y+cellHeight,paint);paint.style = Paint.Style.FILL
-            if (composing.isNotEmpty()) canvas.drawText(composing,x,y-paint.fontMetrics.ascent,paint)
+            if (composing.isNotEmpty()) canvas.drawText(composing,x,y-metricsPaint.fontMetrics.ascent,paint)
         }
     }
     override fun onCheckIsTextEditor() = true
     override fun onCreateInputConnection(info: EditorInfo): InputConnection {
-        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
         return object: BaseInputConnection(this,true) {
             override fun commitText(text:CharSequence?,newCursorPosition:Int):Boolean { composing = "";text?.let { input(it.toString(),false,false) };invalidate();return true }

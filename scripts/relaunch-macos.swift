@@ -4,16 +4,9 @@ let destination=URL(fileURLWithPath:CommandLine.arguments[1]).standardizedFileUR
 guard let identifier=Bundle(url:destination)?.bundleIdentifier else {fputs("Invalid app bundle\n",stderr);exit(1)}
 let previous=NSWorkspace.shared.runningApplications.filter {$0.bundleIdentifier==identifier}
 for app in previous { _ = app.terminate() }
-let deadline=Date().addingTimeInterval(10)
+let deadline=Date().addingTimeInterval(45)
 while previous.contains(where:{!$0.isTerminated}) && Date()<deadline {
     RunLoop.current.run(until:Date().addingTimeInterval(0.1))
-}
-if previous.contains(where:{!$0.isTerminated}) {
-    for app in previous where !app.isTerminated { _ = app.forceTerminate() }
-    let forcedDeadline=Date().addingTimeInterval(5)
-    while previous.contains(where:{!$0.isTerminated}) && Date()<forcedDeadline {
-        RunLoop.current.run(until:Date().addingTimeInterval(0.1))
-    }
 }
 guard previous.allSatisfy({$0.isTerminated}) else {fputs("Old PocketSSH did not exit; new instance was not launched.\n",stderr);exit(1)}
 let configuration=NSWorkspace.OpenConfiguration()

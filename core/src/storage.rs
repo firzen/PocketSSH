@@ -24,7 +24,26 @@ fn default_prefix() -> String {
 pub trait Objects {
     fn list(&self) -> Result<Vec<String>, String>;
     fn get(&self, key: &str) -> Result<Vec<u8>, String>;
+    #[cfg(test)]
     fn put(&self, key: &str, data: &[u8]) -> Result<(), String>;
+    fn get_batch(&self, keys: &[String]) -> Result<Vec<Vec<u8>>, String> {
+        keys.iter().map(|key| self.get(key)).collect()
+    }
+}
+// Caller supplies at most four keys, bounding simultaneous requests and buffers.
+pub fn parallel_get(
+    store: &(impl Objects + Sync),
+    keys: &[String],
+) -> Result<Vec<Vec<u8>>, String> {
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = keys
+            .iter()
+            .map(|key| scope.spawn(move || store.get(key)))
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().map_err(|_| "读取同步快照失败".to_string())?)
+            .collect()
+    })
 }
 pub struct S3 {
     config: S3Config,
@@ -32,6 +51,20 @@ pub struct S3 {
     client: Client,
     qiniu: bool,
     pub folder: String,
+}
+// Reuse connection pools across sync operations; authentication stays per request.
+pub fn http_client() -> Result<Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<Client, String>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(20))
+                .timeout(Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| "网络初始化失败".into())
+        })
+        .clone()
 }
 pub fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -54,8 +87,17 @@ fn hmac(key: &[u8], text: &str) -> Vec<u8> {
     h.finalize().into_bytes().to_vec()
 }
 impl S3 {
-    pub fn new(config: S3Config) -> Result<Self, String> {
+    pub fn new(mut config: S3Config) -> Result<Self, String> {
         let mut base = Url::parse(config.endpoint.trim()).map_err(|_| "Endpoint 无效")?;
+        let r2 = base
+            .host_str()
+            .is_some_and(|host| host.ends_with(".r2.cloudflarestorage.com"));
+        if r2 {
+            if !matches!(config.region.trim(), "" | "auto" | "us-east-1") {
+                return Err("Cloudflare R2 的 Region 请填写 auto".into());
+            }
+            config.region = "auto".into();
+        }
         if base.scheme() != "https"
             || base.host_str().is_none()
             || !base.username().is_empty()
@@ -98,12 +140,7 @@ impl S3 {
             return Err("Bucket 或目录前缀无效".into());
         }
         let folder = format!("{}/versions/", config.prefix.trim_end_matches('/'));
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| "网络初始化失败")?;
+        let client = http_client()?;
         Ok(Self {
             config,
             base,
@@ -140,11 +177,11 @@ impl S3 {
             Err(e) => Err(e),
         }
     }
+    #[cfg(test)]
     pub fn rebuild(
         &mut self,
         password: &str,
         hosts: Vec<crate::sync::Host>,
-        credentials: bool,
     ) -> Result<serde_json::Value, String> {
         if password.chars().count() < 6 {
             return Err("请输入至少 6 个字符的加密密码".into());
@@ -157,7 +194,7 @@ impl S3 {
             "{}/spaces/{generation}/versions/",
             self.config.prefix.trim_end_matches('/')
         );
-        let result = crate::sync::synchronize(self, &self.folder, password, hosts, credentials)?;
+        let result = crate::sync::synchronize(self, &self.folder, password, hosts, None)?;
         let pointer = serde_json::to_vec(&serde_json::json!({"version":1,"generation":generation}))
             .map_err(|_| "同步空间索引生成失败")?;
         let key = format!("{}/current.json", self.config.prefix.trim_end_matches('/'));
@@ -174,6 +211,16 @@ impl S3 {
         query: BTreeMap<&str, String>,
         body: &[u8],
     ) -> Result<Vec<u8>, String> {
+        read_response(self.response(method, key, query, body, None)?)
+    }
+    fn response(
+        &self,
+        method: Method,
+        key: &str,
+        query: BTreeMap<&str, String>,
+        body: &[u8],
+        condition: Option<(&str, &str)>,
+    ) -> Result<reqwest::blocking::Response, String> {
         let mut url = self.base.clone();
         let path = format!(
             "{}/{}",
@@ -195,8 +242,14 @@ impl S3 {
             None => url.host_str().unwrap().to_string(),
         };
         let digest = hash(body);
-        let headers = format!("host:{host}\nx-amz-content-sha256:{digest}\nx-amz-date:{date}\n");
-        let signed = "host;x-amz-content-sha256;x-amz-date";
+        let extra = condition
+            .map(|(key, value)| format!("{key}:{value}\n"))
+            .unwrap_or_default();
+        let headers =
+            format!("host:{host}\n{extra}x-amz-content-sha256:{digest}\nx-amz-date:{date}\n");
+        let signed = condition
+            .map(|(key, _)| format!("host;{key};x-amz-content-sha256;x-amz-date"))
+            .unwrap_or_else(|| "host;x-amz-content-sha256;x-amz-date".into());
         let canonical = format!(
             "{}\n{}\n{query}\n{headers}\n{signed}\n{digest}",
             method.as_str(),
@@ -223,10 +276,26 @@ impl S3 {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-        let response=self.client.request(method,url).header("x-amz-date",date).header("x-amz-content-sha256",digest)
-   .header("Authorization",format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",self.config.access_key)).body(body.to_vec()).send().map_err(|_|"S3 网络请求失败，请检查连接和地址")?;
+        let mut request=self.client.request(method,url).header("x-amz-date",date).header("x-amz-content-sha256",digest)
+            .header("Authorization",format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",self.config.access_key)).body(body.to_vec());
+        if let Some((key, value)) = condition {
+            request = request.header(key, value);
+        }
+        let response = request
+            .send()
+            .map_err(|_| "S3 网络请求失败，请检查连接和地址")?;
         let status = response.status();
+        if matches!(status.as_u16(), 409 | 412) {
+            return Err("SYNC_CONFLICT".into());
+        }
         if status == reqwest::StatusCode::NOT_FOUND {
+            let bytes = read_response(response)?;
+            if bytes
+                .windows(b"NoSuchBucket".len())
+                .any(|part| part == b"NoSuchBucket")
+            {
+                return Err("存储桶不存在，请检查 S3 地址".into());
+            }
             return Err("S3_OBJECT_NOT_FOUND".into());
         }
         if !status.is_success() {
@@ -235,17 +304,21 @@ impl S3 {
                 status.as_u16()
             ));
         }
-        let mut bytes = Vec::new();
-        response
-            .take((crate::crypto::MAX + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "读取 S3 响应失败")?;
-        if bytes.len() > crate::crypto::MAX {
-            return Err("S3 对象超过 8 MiB".into());
-        }
-        Ok(bytes)
+        Ok(response)
     }
 }
+fn read_response(response: reqwest::blocking::Response) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    response
+        .take((crate::crypto::MAX + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "读取 S3 响应失败")?;
+    if bytes.len() > crate::crypto::MAX {
+        return Err("S3 对象超过 8 MiB".into());
+    }
+    Ok(bytes)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Listing {
@@ -262,6 +335,9 @@ struct Entry {
     key: String,
 }
 impl Objects for S3 {
+    fn get_batch(&self, keys: &[String]) -> Result<Vec<Vec<u8>>, String> {
+        parallel_get(self, keys)
+    }
     fn list(&self) -> Result<Vec<String>, String> {
         let mut keys = Vec::new();
         let mut token = String::new();
@@ -313,9 +389,44 @@ impl Objects for S3 {
     fn get(&self, key: &str) -> Result<Vec<u8>, String> {
         self.request(Method::GET, key, BTreeMap::new(), &[])
     }
+    #[cfg(test)]
     fn put(&self, key: &str, data: &[u8]) -> Result<(), String> {
         self.request(Method::PUT, key, BTreeMap::new(), data)
             .map(|_| ())
+    }
+}
+
+impl crate::single::Store for S3 {
+    fn read_current(&self) -> Result<Option<crate::single::Current>, String> {
+        let key = format!("{}/workspace.enc", self.config.prefix.trim_end_matches('/'));
+        let response = match self.response(Method::GET, &key, BTreeMap::new(), &[], None) {
+            Ok(response) => response,
+            Err(e) if e == "S3_OBJECT_NOT_FOUND" => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .ok_or("存储未返回 ETag，无法安全同步")?
+            .to_string();
+        Ok(Some(crate::single::Current {
+            etag,
+            bytes: read_response(response)?,
+        }))
+    }
+    fn write_current(&self, etag: Option<&str>, bytes: &[u8]) -> Result<(), String> {
+        let key = format!("{}/workspace.enc", self.config.prefix.trim_end_matches('/'));
+        let condition = etag
+            .map(|value| ("if-match", value))
+            .unwrap_or(("if-none-match", "*"));
+        self.response(Method::PUT, &key, BTreeMap::new(), bytes, Some(condition))
+            .map(|_| ())
+    }
+    fn legacy_hosts(&mut self, password: &str) -> Result<Vec<crate::sync::Host>, String> {
+        self.select_current()?;
+        crate::sync::read_legacy_hosts(self, &self.folder, password)
     }
 }
 
@@ -327,6 +438,52 @@ mod tests {
         io::{BufRead, BufReader, Write},
         net::TcpListener,
     };
+    #[test]
+    fn parallel_reads_preserve_order_and_propagate_failure() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Barrier,
+        };
+        struct Concurrent {
+            barrier: Arc<Barrier>,
+            active: AtomicUsize,
+            peak: AtomicUsize,
+        }
+        impl Objects for Concurrent {
+            fn list(&self) -> Result<Vec<String>, String> {
+                unreachable!()
+            }
+            fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
+                unreachable!()
+            }
+            fn get(&self, key: &str) -> Result<Vec<u8>, String> {
+                let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(active, Ordering::SeqCst);
+                self.barrier.wait();
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                if key == "failure" {
+                    Err("simulated failure".into())
+                } else {
+                    Ok(key.as_bytes().to_vec())
+                }
+            }
+        }
+        let store = Concurrent {
+            barrier: Arc::new(Barrier::new(4)),
+            active: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        };
+        let keys: Vec<String> = ["d", "c", "b", "a"].into_iter().map(String::from).collect();
+        assert_eq!(
+            parallel_get(&store, &keys).unwrap(),
+            keys.iter()
+                .map(|s| s.as_bytes().to_vec())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(store.peak.load(Ordering::SeqCst), 4);
+        let keys = vec!["failure".into(), "a".into(), "b".into(), "c".into()];
+        assert!(parallel_get(&store, &keys).is_err());
+    }
     fn config(endpoint: &str) -> S3Config {
         S3Config {
             endpoint: endpoint.into(),
@@ -337,6 +494,26 @@ mod tests {
             bucket: String::new(),
         }
     }
+    #[test]
+    fn r2_endpoints_and_region() {
+        for host in [
+            "account.r2.cloudflarestorage.com",
+            "account.eu.r2.cloudflarestorage.com",
+        ] {
+            let mut cfg = config(&format!("https://{host}/pocketssh"));
+            cfg.region.clear();
+            let store = S3::new(cfg.clone()).unwrap();
+            assert_eq!(store.config.region, "auto");
+            assert!(!store.qiniu);
+            assert_eq!(store.base.path(), "/pocketssh");
+            cfg.endpoint = format!("https://{host}");
+            cfg.bucket = "pocketssh".into();
+            assert_eq!(S3::new(cfg.clone()).unwrap().base.path(), "/pocketssh");
+            cfg.region = "cn-south-1".into();
+            assert!(S3::new(cfg).is_err());
+        }
+    }
+
     #[test]
     fn endpoint_and_transport_variants() {
         assert!(S3::new(config("https://s3.cn-south-1.qiniucs.com")).is_err());
@@ -545,11 +722,104 @@ mod rebuild_tests {
                 socket.write_all(&response).unwrap();
             }
         });
-        store.rebuild(&secret, vec![], false).unwrap();
+        store.rebuild(&secret, vec![]).unwrap();
         let folder = store.folder.clone();
         store.select_current().unwrap();
         assert_eq!(store.folder, folder);
         assert!(folder.contains("/spaces/"));
+        fixture.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod single_transport_tests {
+    use super::*;
+    use crate::single::Store;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+    #[test]
+    fn conditional_workspace_reads_and_writes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut store = S3::new(S3Config {
+            endpoint: "https://s3.example.com/bucket".into(),
+            region: "region".into(),
+            access_key: hash(&rand::random::<[u8; 32]>()),
+            secret_key: hash(&rand::random::<[u8; 32]>()),
+            prefix: "PocketSSH".into(),
+            bucket: String::new(),
+        })
+        .unwrap();
+        store.base = Url::parse(&format!("http://{address}/bucket")).unwrap();
+        store.client = Client::builder().no_proxy().build().unwrap();
+        let payload = rand::random::<[u8; 32]>().to_vec();
+        let expected = payload.clone();
+        let fixture = std::thread::spawn(move || {
+            for index in 0..5 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                assert!(first.contains("/PocketSSH/workspace.enc"));
+                let mut headers = BTreeMap::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let (k, v) = line.split_once(':').unwrap();
+                    headers.insert(k.to_lowercase(), v.trim().to_string());
+                }
+                let mut body = vec![
+                    0;
+                    headers
+                        .get("content-length")
+                        .map(|v| v.parse().unwrap())
+                        .unwrap_or(0)
+                ];
+                reader.read_exact(&mut body).unwrap();
+                if index == 1 {
+                    assert_eq!(headers["if-none-match"], "*");
+                    assert!(headers["authorization"].contains("host;if-none-match;"));
+                    assert_eq!(body, expected);
+                }
+                if index == 3 || index == 4 {
+                    assert_eq!(
+                        headers["if-match"],
+                        if index == 3 {
+                            "\"stale\""
+                        } else {
+                            "\"current\""
+                        }
+                    );
+                    assert!(headers["authorization"].contains("host;if-match;"));
+                }
+                let status = if index == 0 {
+                    "404 Not Found"
+                } else if index == 3 {
+                    "412 Precondition Failed"
+                } else {
+                    "200 OK"
+                };
+                let body = if index == 2 { expected.clone() } else { vec![] };
+                write!(socket,"HTTP/1.1 {status}\r\nETag: \"current\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                socket.write_all(&body).unwrap();
+            }
+        });
+        assert!(store.read_current().unwrap().is_none());
+        store.write_current(None, &payload).unwrap();
+        let current = store.read_current().unwrap().unwrap();
+        assert_eq!(current.bytes, payload);
+        assert_eq!(
+            store
+                .write_current(Some("\"stale\""), &payload)
+                .unwrap_err(),
+            "SYNC_CONFLICT"
+        );
+        store.write_current(Some(&current.etag), &payload).unwrap();
         fixture.join().unwrap();
     }
 }

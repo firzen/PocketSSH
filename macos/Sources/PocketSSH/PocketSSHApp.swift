@@ -1,0 +1,404 @@
+import SwiftUI
+import AppKit
+import CryptoKit
+
+@MainActor final class SessionModel: ObservableObject, Identifiable {
+    let id = UUID(); let host: Host; let handle: UInt64
+    @Published var snapshot: [String:Any] = [:]
+    @Published var status = "连接中"
+    @Published var focusRequest = UUID()
+    @Published var uploadFiles: [URL] = []
+    @Published var uploadSheet = false
+    @Published var uploadBusy = false
+    @Published var uploadMessage = ""
+    @Published var uploadProgress = 0.0
+    var uploadDirectory = ""
+    var uploadCancelled = false
+    var revision: UInt64 = 0
+    var trustShown = false
+    var closed = false
+    init(host: Host, handle: UInt64) { self.host = host; self.handle = handle }
+    func send(_ text: String, key: Bool = false, paste: Bool = false) {
+        do { _ = try Core.call(["op":"input","id":handle,"text":text,"key":key,"paste":paste]) }
+        catch { status = error.localizedDescription }
+    }
+    func resize(_ rows: Int, _ cols: Int) { _ = try? Core.call(["op":"resize","id":handle,"rows":rows,"cols":cols]) }
+    func disconnect() { _ = try? Core.call(["op":"close","id":handle]); closed = true; status = "已断开" }
+}
+@MainActor final class WorkspaceModel: ObservableObject {
+    static let shared = WorkspaceModel()
+    @Published var hosts: [Host] = []
+    @Published var tabs: [SessionModel] = []
+    @Published var selected: UUID?
+    @Published var message = ""
+    var trusted: [String:String] = [:]
+    var loaded = false
+    var storageReady = true
+    func load() {
+        guard !loaded else { return }; loaded = true
+        do {
+            if let data = try Vault.read("hosts.v1") { hosts = try JSONDecoder().decode([Host].self,from:data) }
+            if let data = try Vault.read("trust.v1") { trusted = try JSONDecoder().decode([String:String].self,from:data) }
+        } catch { storageReady = false;message = "本机加密资料读取失败，禁止覆盖已有资料。" }
+    }
+    func persist(_ list: [Host]) throws { guard !AutoSync.shared.busy else { throw CoreFailure(message:"同步进行中，请稍后保存主机") }; guard storageReady else { throw CoreFailure(message:"本机加密资料尚未成功读取，禁止覆盖已有资料") }; try Vault.save(JSONEncoder().encode(list),account:"hosts.v1") }
+    func connect(_ host: Host, credential: Credential, save: Bool, remember: Bool) {
+        do {
+            if save {
+                var saved = host; saved.credential = remember ? credential : nil
+                var next = hosts
+                if let index = next.firstIndex(where: { $0.id == host.id }) { next[index] = saved } else { next.append(saved) }
+                try persist(next); hosts = next
+            }
+            var connection = host.json
+            connection.removeValue(forKey:"credential")
+            connection["password"] = credential.password; connection["pem"] = credential.pem; connection["passphrase"] = credential.passphrase
+            connection["report_directory"] = true
+            connection["trusted"] = trusted["\(host.address):\(host.port)"] ?? ""
+            let response = try Core.call(["op":"connect","connection":connection])
+            guard let handle = response["id"] as? UInt64 else { throw CoreFailure(message:"无法创建 SSH 会话") }
+            let session = SessionModel(host:host,handle:handle); tabs.append(session); selected = session.id
+        } catch { message = error.localizedDescription }
+    }
+    func focusSelected() { tabs.first(where: { $0.id == selected })?.focusRequest = UUID() }
+    func observeChanges() async {
+        var generation: UInt64 = 0
+        await poll()
+        while !Task.isCancelled {
+            let after = generation
+            do {
+                let update = try await Task.detached(priority:.userInitiated) {
+                    try Core.call(["op":"wait_changes","after":after,"timeout_ms":250])
+                }.value
+                guard !Task.isCancelled else { return }
+                generation = update["generation"] as? UInt64 ?? after
+                if generation != after {
+                    await poll()
+                    // Coalesce bursts to at most one update per display interval.
+                    try await Task.sleep(nanoseconds:16_000_000)
+                }
+            } catch {
+                if Task.isCancelled { return }
+                message = "终端更新失败：" + error.localizedDescription
+                return
+            }
+        }
+    }
+    func poll() async {
+        let requests = tabs.filter { !$0.closed }.map { ($0.handle,$0.revision) }
+        let updates = await Task.detached(priority:.userInitiated) {
+            requests.map { handle,revision -> (UInt64,Result<[String:Any],Error>) in
+                (handle,Result { try Core.call(["op":"frame","id":handle,"revision":revision]) })
+            }
+        }.value
+        guard !Task.isCancelled else { return }
+        for (handle,result) in updates {
+            guard let tab = tabs.first(where: { $0.handle == handle && !$0.closed }) else { continue }
+            do {
+                let frame = try result.get()
+                if let revision = frame["revision"] as? UInt64, revision < tab.revision { continue }
+                if frame["unchanged"] as? Bool == true { continue }
+                let wasConnected = tab.status == "已连接"
+                tab.snapshot = frame; tab.revision = frame["revision"] as? UInt64 ?? 0; tab.status = frame["status"] as? String ?? "未连接"
+                if !wasConnected && tab.status == "已连接" && tab.id == selected { focusSelected() }
+                if frame["needsTrust"] as? Bool == true && !tab.trustShown {
+                    tab.trustShown = true
+                    let fingerprint = frame["fingerprint"] as? String ?? ""
+                    let alert = NSAlert(); alert.messageText = "验证主机指纹"
+                    alert.informativeText = "\(tab.host.address):\(tab.host.port)\n\(fingerprint)\n请通过可信渠道核对。信任后将保存此指纹，后续变化会阻止连接。"
+                    alert.addButton(withTitle:"信任并继续"); alert.addButton(withTitle:"拒绝")
+                    let accepted = alert.runModal() == .alertFirstButtonReturn
+                    if accepted {
+                        var next = trusted; next["\(tab.host.address):\(tab.host.port)"] = fingerprint
+                        do { try Vault.save(JSONEncoder().encode(next),account:"trust.v1"); trusted = next }
+                        catch { _ = try? Core.call(["op":"trust","id":tab.handle,"accept":false]); message = "指纹无法保存，已拒绝本次连接"; continue }
+                    }
+                    _ = try Core.call(["op":"trust","id":tab.handle,"accept":accepted])
+                }
+            } catch { tab.status = error.localizedDescription }
+        }
+    }
+    func close(_ tab: SessionModel) {
+        var ended = tab.closed || tab.snapshot["ended"] as? Bool == true
+        if !ended, let current = try? Core.call(["op":"frame","id":tab.handle,"revision":tab.revision]) {
+            ended = current["ended"] as? Bool == true
+        }
+        if !ended {
+            let alert = NSAlert(); alert.messageText = "关闭会话？"; alert.informativeText = "连接将断开，远端任务可能中断。"; alert.addButton(withTitle:"关闭");alert.addButton(withTitle:"取消")
+            if alert.runModal() != .alertFirstButtonReturn { return }
+        }
+        tab.disconnect(); tabs.removeAll { $0.id == tab.id }; if selected == tab.id { selected = tabs.last?.id }; focusSelected()
+    }
+}
+struct ConnectSheet: View {
+    @Environment(\.dismiss) var dismiss
+    @State var host: Host
+    var submit: (Host,Credential,Bool,Bool) -> Void
+    @State private var keyMode = false
+    @State private var password = ""
+    @State private var pem = ""
+    @State private var passphrase = ""
+    @State private var save = true
+    @State private var remember = true
+    @State private var error = ""
+    @State private var passwordVisible = false
+    private func togglePasswordVisibility() {
+        if passwordVisible { passwordVisible = false; return }
+        let alert = NSAlert()
+        alert.messageText = "验证统一加密密码"
+        alert.informativeText = "输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。"
+        let field = NSSecureTextField(frame:NSRect(x:0,y:0,width:300,height:24))
+        field.placeholderString = "统一加密密码"
+        alert.accessoryView = field
+        alert.addButton(withTitle:"验证并显示"); alert.addButton(withTitle:"取消")
+        alert.window.initialFirstResponder = field
+        defer { field.stringValue = "" }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try Vault.store.verifyPassword(field.stringValue)
+            error = ""; passwordVisible = true
+        } catch { self.error = "加密密码验证失败，SSH 密码保持隐藏" }
+    }
+    var body: some View {
+        ScrollView { VStack(alignment:.leading,spacing:12) {
+            SheetHeading(title:"SSH 连接",subtitle:"主机与认证",symbol:"terminal")
+            FieldCaption("连接名称") { TextField("例如：生产服务器",text:$host.name) }
+            HStack(spacing:14) {
+                FieldCaption("主机地址") { TextField("IP 或域名",text:$host.address) }
+                FieldCaption("端口") { TextField("22",value:$host.port,format:.number) }.frame(width:80)
+            }
+            HStack(spacing:14) {
+                FieldCaption("用户名") { TextField("SSH 用户名",text:$host.user) }
+                FieldCaption("分组") { TextField("未分组",text:$host.group) }
+            }
+            Divider().overlay(Chrome.stroke).padding(.vertical,4)
+            Picker("认证方式",selection:$keyMode) { Text("密码").tag(false); Text("私钥").tag(true) }.pickerStyle(.segmented)
+            if keyMode {
+                HStack { Text("私钥内容"); Spacer(); Button("导入私钥") {
+                    let panel = NSOpenPanel(); panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
+                    if panel.runModal() == .OK, let url = panel.url {
+                        do { let data = try Data(contentsOf:url); guard data.count <= 1024*1024, let text = String(data:data,encoding:.utf8) else { throw CoreFailure(message:"请选择小于 1 MiB 的文本私钥") }; pem = text }
+                        catch { self.error = "无法读取私钥文件" }
+                    }
+                }}
+                TextEditor(text:$pem).font(.system(.body,design:.monospaced)).frame(height:100)
+                SecureField("私钥口令（可留空）",text:$passphrase)
+            } else {
+                FieldCaption("认证密码") {
+                    HStack {
+                        if passwordVisible { TextField("SSH 密码",text:$password) }
+                        else { SecureField("SSH 密码",text:$password) }
+                        Button(action:togglePasswordVisibility) {
+                            Image(systemName:passwordVisible ? "eye.slash" : "eye")
+                        }.buttonStyle(.borderless).help(passwordVisible ? "隐藏密码" : "验证加密密码后显示")
+                            .accessibilityLabel(passwordVisible ? "隐藏 SSH 密码" : "显示 SSH 密码")
+                    }
+                }
+            }
+            Toggle("保存主机",isOn:$save)
+            Toggle("在本机加密保存凭据",isOn:$remember).disabled(!save)
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            HStack { Button("取消") { dismiss() }.buttonStyle(AccentButton(primary:false)); Spacer(); Button("连接") {
+                guard !host.address.trimmingCharacters(in:.whitespaces).isEmpty, !host.user.isEmpty, (1...65535).contains(host.port), !keyMode || !pem.isEmpty else { error = "请输入主机、用户名、有效端口及认证资料"; return }
+                if host.name.isEmpty { host.name = host.address }
+                submit(host,Credential(password:keyMode ? "" : password,pem:keyMode ? pem : "",passphrase:keyMode ? passphrase : ""),save,remember && save)
+                password = "";pem = "";passphrase = "";dismiss()
+            }.buttonStyle(AccentButton()).keyboardShortcut(.defaultAction) }
+        }.textFieldStyle(.roundedBorder).padding(28).frame(width:490).background(Chrome.panel)
+        }.frame(width:490).frame(maxHeight:700)
+        .onAppear { if let credential = host.credential { password = credential.password; pem = credential.pem; passphrase = credential.passphrase; keyMode = !pem.isEmpty; remember = true } }
+        .onChange(of:keyMode) { _,_ in passwordVisible = false }
+        .onDisappear { passwordVisible = false; password = "";pem = "";passphrase = "" }
+    }
+}
+struct SessionPanel: View {
+    @ObservedObject var session: SessionModel
+    var reconnect: () -> Void
+    var body: some View {
+        VStack(spacing:4) {
+            HStack(spacing:8) {
+                Text("\(session.host.user)@\(session.host.address):\(session.host.port)")
+                    .font(.system(.caption,design:.monospaced)).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                SessionStatusMark(session:session)
+                Text(session.status).font(.caption).textSelection(.enabled)
+                if session.closed || session.snapshot["ended"] as? Bool == true {
+                    Button("重新连接",action:reconnect)
+                } else {
+                    Menu {
+                        Button("断开") { session.disconnect() }
+                        Button("重新连接",action:reconnect)
+                    } label: { Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("会话操作")
+                }
+            }.padding(.horizontal,14).padding(.vertical,8)
+            TerminalView(acceptsFiles:session.status == "已连接" && !session.uploadBusy && !session.uploadSheet,filesDropped:{ session.acceptFiles($0) },frame:session.snapshot,focusRequest:session.focusRequest,input:{ session.send($0,key:$1,paste:$2) },resize:{ session.resize($0,$1) },scroll:{ _ = try? Core.call(["op":"scroll","id":session.handle,"lines":$0]) })
+            if !session.uploadMessage.isEmpty {
+                HStack {
+                    Text(session.uploadMessage).font(.caption).lineLimit(2)
+                    if session.uploadBusy {
+                        ProgressView(value:session.uploadProgress).frame(width:120)
+                        Button("取消上传") { session.cancelUpload() }
+                    } else { Button("关闭") { session.uploadMessage = "" } }
+                    Spacer()
+                }.padding(.horizontal,8)
+            }
+            HStack { ForEach([("Esc","\u{1b}"),("Tab","\t"),("Ctrl-C","\u{3}"),("Ctrl-D","\u{4}")],id:\.0) { item in Button(item.0) { session.send(item.1) } }; Spacer();Text("⌘C 复制选中文本 · ⌘V 粘贴").font(.caption) }.padding(6)
+        }
+        .sheet(isPresented:$session.uploadSheet) { UploadSheet(session:session) }
+    }
+}
+struct SyncSheet: View {
+    @Environment(\.dismiss) var dismiss
+    @ObservedObject var workspace: WorkspaceModel
+    @State private var config = S3Settings()
+    @Binding var password: String
+    @Binding var confirm: String
+    var rememberPassword: Bool
+    @State private var showRebuild = false
+    @State private var rebuildReason = ""
+    @State private var busy = false
+    @State private var testing = false
+    @State private var status = ""
+    func run(test: Bool, rebuild: Bool = false) {
+        guard !busy else { return }
+        if !test && (password.count < 6 || password != confirm) { status = "请输入至少 6 个字符的加密密码，并确认两次一致"; return }
+        testing = test; busy = true
+        Task {
+            do {
+                try await AutoSync.shared.perform(config:config,password:password,remember:rememberPassword,
+                                                  test:test,rebuild:rebuild)
+                if !test, let data = try Vault.read("hosts.v1") {
+                    workspace.hosts = try JSONDecoder().decode([Host].self,from:data)
+                }
+                status = test ? "连接成功；上传权限将在同步时验证。" : "加密同步完成，已启用启动和退出时自动同步。"
+
+            } catch {
+                status = error.localizedDescription
+                if !test && !rebuild, let failure=error as? CoreFailure, failure.rebuildSuggested {
+                    rebuildReason=failure.message;showRebuild=true
+                }
+            }
+            busy = false
+        }
+    }
+    private func actionLabel(_ title:String,loading:Bool) -> some View {
+        Text(title)
+            .padding(.horizontal,20)
+            .overlay(alignment:.leading) {
+                if loading { ProgressView().controlSize(.small).frame(width:14,height:14) }
+            }
+            .fixedSize()
+    }
+    var body: some View {
+        VStack(spacing:0) {
+        VStack(alignment:.leading,spacing:6) {
+            HStack {
+                Label("加密同步",systemImage:"arrow.triangle.2.circlepath").font(.system(size:14,weight:.semibold))
+                Spacer()
+                Button("使用 Cloudflare R2") {
+                    config.region = "auto"
+                    status = "R2 地址：https://<账户 ID>.r2.cloudflarestorage.com/<桶名>。使用仅限该私有桶的对象读写密钥。"
+                }.disabled(busy)
+            }
+            Text("R2 / 七牛 / S3 · 使用包含 Bucket 的 HTTPS API 地址").font(.system(size:11)).foregroundStyle(Chrome.secondary)
+            SyncField("S3 服务地址") { TextField("包含 Bucket 的 HTTPS Endpoint",text:$config.endpoint) }
+            HStack(spacing:10) {
+                SyncField("Region") {TextField("存储区域",text:$config.region)}
+                SyncField("目录前缀") {TextField("PocketSSH",text:$config.prefix)}
+            }
+            SyncField("Access Key") {TextField("访问密钥 ID",text:$config.accessKey)}
+            SyncField("Secret Key") {SecureField("访问密钥",text:$config.secretKey)}
+            DisclosureGroup("高级设置") { TextField("Bucket（无法识别地址时填写，路径式访问）",text:$config.bucket) }
+            if !status.isEmpty {
+                Text(status).font(.caption).foregroundStyle(Chrome.secondary).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }.textFieldStyle(.roundedBorder).padding(.horizontal,16).padding(.vertical,10).frame(maxWidth:.infinity,alignment:.leading).disabled(busy)
+        Divider()
+
+            HStack {
+                Button("关闭") { dismiss() }
+                    .buttonStyle(.bordered).disabled(busy)
+                Spacer()
+                Button { run(test:true) } label: { actionLabel("测试连接",loading:busy && testing) }
+                    .buttonStyle(.bordered).disabled(busy)
+                Button { run(test:false) } label: { actionLabel("立即同步",loading:busy && !testing) }
+                    .buttonStyle(.borderedProminent).tint(Chrome.mint).disabled(busy)
+            }
+            .padding(.horizontal,16).padding(.vertical,10)
+        }.font(.system(size:12)).controlSize(.small).frame(maxWidth:.infinity).background(Chrome.panel,in:RoundedRectangle(cornerRadius:10))
+        .interactiveDismissDisabled(busy)
+        .onAppear { do { if let data = try Vault.read("s3.v1") { config = try JSONDecoder().decode(S3Settings.self,from:data) } } catch { status = "无法读取本机加密配置" } }
+        .alert("服务器同步版本不匹配",isPresented:$showRebuild) {
+            Button("取消",role:.cancel) {}
+            Button("用本机资料重建",role:.destructive) {run(test:false,rebuild:true)}
+        } message: {Text("\(rebuildReason)\n\n目标：\(config.endpoint)\n目录：\(config.prefix)\n本机主机：\(workspace.hosts.count) 台\n将用当前本机资料及输入的密码覆盖云端加密资料。仅存在于云端的资料不会合并，当前云端文件会被替换；其他设备需要使用新版客户端和相同密码。")}
+        .onDisappear { config.secretKey = "" }
+    }
+}
+private struct SyncField<Content:View>:View {
+    let title:String
+    @ViewBuilder let content:()->Content
+    init(_ title:String,@ViewBuilder content:@escaping ()->Content) { self.title=title;self.content=content }
+    var body:some View {
+        HStack(spacing:8) {
+            Text(title).font(.system(size:11)).foregroundStyle(Chrome.secondary).frame(width:76,alignment:.leading)
+            content().frame(maxWidth:.infinity)
+        }.frame(minHeight:24)
+    }
+}
+
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var terminating = false
+    private let quitProgress = QuitSyncProgress()
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard AutoSync.shared.canSyncOnExit else { return .terminateNow }
+        guard !terminating else { return .terminateLater }
+        terminating = true
+        quitProgress.show()
+        Task { @MainActor in
+            var quit = true
+            do {
+                try await AutoSync.shared.automatic(reason:"退出")
+            }
+            catch {
+                quitProgress.close()
+                let alert = NSAlert(); alert.messageText = "退出同步失败"
+                alert.informativeText = error.localizedDescription + "\n本机资料已保留。"
+                alert.addButton(withTitle:"取消退出"); alert.addButton(withTitle:"仍然退出")
+                quit = alert.runModal() == .alertSecondButtonReturn
+            }
+            quitProgress.close()
+            terminating = false
+            sender.reply(toApplicationShouldTerminate:quit)
+        }
+        return .terminateLater
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainWindowActions.restoreIfNeeded(hasVisibleWindows:flag)
+        return true
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let url = Bundle.main.url(forResource:"AppIcon",withExtension:"icns"), let icon = NSImage(contentsOf:url) {
+            NSApplication.shared.applicationIconImage = icon
+        }
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: false)
+        DispatchQueue.main.async {
+            if let url = Bundle.main.url(forResource:"AppIcon",withExtension:"icns"), let icon = NSImage(contentsOf:url) {
+                NSApplication.shared.applicationIconImage = icon
+            }
+        }
+    }
+}
+@main struct PocketSSHApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @ObservedObject private var prefs = AppPreferences.shared
+    var body: some Scene {
+        Window("PocketSSH",id:"workspace") { UnlockedWorkspace().preferredColorScheme(prefs.scheme).onAppear { prefs.apply() } }.defaultSize(width:1180,height:760)
+        Settings { PreferencesView(workspace:WorkspaceModel.shared) }
+    }
+}

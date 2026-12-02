@@ -3,8 +3,13 @@ set -eu
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo build --release
-swift build --package-path macos -c release
 binary_dir="$(swift build --package-path macos -c release --show-bin-path)"
+# SwiftPM does not track the Rust archive passed through unsafe linker flags.
+# Remove only the generated executable when necessary so the new core is linked.
+if [ target/release/libpocketssh_core.a -nt "$binary_dir/PocketSSH" ]; then
+    rm -f "$binary_dir/PocketSSH"
+fi
+swift build --package-path macos -c release
 app_path="build/macos/PocketSSH.app"
 mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
 cp macos/Assets/AppIcon.icns "$app_path/Contents/Resources/AppIcon.icns"
@@ -17,6 +22,7 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>com.example.pocketssh</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>msauth.com.example.pocketssh</string></array></dict></array>
 <key>CFBundleName</key><string>PocketSSH</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.2.1</string>

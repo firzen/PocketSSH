@@ -23,7 +23,7 @@ class Vault(context: Context) {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
-    fun read(name: String): String? {
+    @Synchronized fun read(name: String): String? {
         val encoded = preferences.getString(name,null) ?: return null
         val packed = Base64.decode(encoded,Base64.NO_WRAP)
         require(packed.size >= 28)
@@ -33,11 +33,16 @@ class Vault(context: Context) {
         val clear = cipher.doFinal(packed.copyOfRange(12,packed.size))
         return try { String(clear,Charsets.UTF_8) } finally { clear.fill(0) }
     }
-    fun write(name: String, value: String) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE,key()); cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
-        val bytes = value.toByteArray(Charsets.UTF_8)
-        val packed = try { cipher.iv + cipher.doFinal(bytes) } finally { bytes.fill(0) }
-        check(preferences.edit().putString(name,Base64.encodeToString(packed,Base64.NO_WRAP)).commit()) { "安全存储写入失败" }
+    fun write(name: String, value: String) = writeAll(mapOf(name to value))
+    @Synchronized fun writeAll(values:Map<String,String>) {
+        val editor=preferences.edit()
+        for((name,value) in values) {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE,key()); cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            val packed = try { cipher.iv + cipher.doFinal(bytes) } finally { bytes.fill(0) }
+            editor.putString(name,Base64.encodeToString(packed,Base64.NO_WRAP))
+        }
+        check(editor.commit()) { "安全存储写入失败" }
     }
 }

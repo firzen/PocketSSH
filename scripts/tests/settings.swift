@@ -1,0 +1,30 @@
+import AppKit
+
+private func check(_ condition:Bool,_ message:String) throws {
+    if !condition { throw NSError(domain:"PocketSSH.SettingsTests",code:1,userInfo:[NSLocalizedDescriptionKey:message]) }
+}
+@main struct SettingsChecks {
+    static func main() throws {
+        _ = NSApplication.shared
+        let suite="PocketSSH.SettingsTests.\(UUID().uuidString)"
+        let defaults=UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let prefs=AppPreferences(defaults:defaults)
+        let canvas=TerminalCanvas(frame:NSRect(x:0,y:0,width:800,height:480))
+        var rows=0,cols=0
+        canvas.resize={ rows=$0;cols=$1 }
+        canvas.configure(prefs);canvas.layout()
+        let initialRows=rows,initialCols=cols
+        prefs.terminalSize=28
+        canvas.configure(prefs);canvas.layout()
+        try check(rows<initialRows && cols<initialCols,"Larger text did not resize the remote terminal grid")
+        defaults.set("light",forKey:"terminalTheme");prefs.terminalFont="Menlo"
+        canvas.configure(prefs);canvas.layout()
+        let restored=AppPreferences(defaults:defaults)
+        try check(restored.terminalSize==28 && restored.terminalFont=="Menlo","Terminal preferences were not persisted")
+        try check(restored.terminalBackground==0x12151c && restored.terminalForeground==0xe5e5e5,"Legacy theme changed default colors")
+        prefs.resetTerminal();canvas.configure(prefs);canvas.layout()
+        try check(prefs.terminalSize==14 && prefs.terminalFont=="System","Reset did not restore terminal defaults")
+        print("PASS: isolated preferences, persistence, font resize updates grid, legacy theme ignored, reset")
+    }
+}
