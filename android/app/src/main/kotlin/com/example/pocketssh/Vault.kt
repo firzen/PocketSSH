@@ -1,0 +1,43 @@
+package com.example.pocketssh
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Preferences contain ciphertext only; encryption key stays in Android Keystore. */
+class Vault(context: Context) {
+    private val preferences = context.getSharedPreferences("pocketssh_native", Context.MODE_PRIVATE)
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey("pocketssh.native.v1", null) as? SecretKey)?.let { return it }
+        // Never replace a missing key while ciphertext still exists.
+        check(preferences.all.isEmpty()) { "安全存储密钥丢失，保留原资料" }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder("pocketssh.native.v1",KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+    fun read(name: String): String? {
+        val encoded = preferences.getString(name,null) ?: return null
+        val packed = Base64.decode(encoded,Base64.NO_WRAP)
+        require(packed.size >= 28)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,packed.copyOfRange(0,12)))
+        cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
+        val clear = cipher.doFinal(packed.copyOfRange(12,packed.size))
+        return try { String(clear,Charsets.UTF_8) } finally { clear.fill(0) }
+    }
+    fun write(name: String, value: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE,key()); cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        val packed = try { cipher.iv + cipher.doFinal(bytes) } finally { bytes.fill(0) }
+        check(preferences.edit().putString(name,Base64.encodeToString(packed,Base64.NO_WRAP)).commit()) { "安全存储写入失败" }
+    }
+}

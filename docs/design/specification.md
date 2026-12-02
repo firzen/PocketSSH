@@ -1,3 +1,5 @@
+> 历史 Flutter 阶段资料：2026-12-02 起迁移为 Rust + 原生界面，本文不代表当前实现状态。参见 README 和 native-migration.md。
+
 # 界面与交互设计
 
 ## 设计方向

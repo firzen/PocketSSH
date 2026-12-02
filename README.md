@@ -1,38 +1,25 @@
 # PocketSSH
 
-面向 macOS 和 Android 的轻量 SSH 客户端，支持用户自有存储的加密配置同步。
+macOS 与 Android 原生 SSH 客户端，使用 Rust 共享核心、SwiftUI 与 Kotlin 原生界面，不依赖 Flutter。
 
-## 当前状态
+当前阶段只开发、验证与打包 macOS；Android 已暂停，待用户明确恢复。
 
-项目处于界面实现与技术验证阶段，已加入 Flutter 源码；平台工程尚待 SDK 生成，SSH 和同步功能尚未实现。
+## 当前功能
 
-- [开发计划](docs/development/plan.md)
-- [技术架构](docs/development/architecture.md)
-- [界面与交互规范](docs/design/specification.md)
-- [交互界面稿](docs/design/interface-prototype.html)
+- 主机与分组保存、搜索、快速连接、多会话、断开和重新连接。
+- SSH 密码、私钥和带口令私钥认证；首次核对并保存主机指纹，指纹变化阻止连接。
+- Rust 解析终端屏幕，两端原生绘制颜色、宽字符和光标；支持输入法提交、方向键、控制键、复制当前屏幕、粘贴、滚动历史、PTY 尺寸调整。
+- macOS Keychain、Android Keystore 保护主机、用户选择记住的凭据与 S3 访问密钥。
+- 手动 S3 加密同步，支持完整 Endpoint、七牛 Marker 分页和通用 S3 V2 分页。加密密码由用户输入，可选保存在本机钥匙串；支持明确确认后用本机资料重建云端同步。
 
-界面体验参考 SecureCRT 的会话管理习惯与 Termius 的视觉风格。原型中连接、同步和命令执行均为演示。
+当前不提供主机删除传播、原地密码更换、自动同步、WebDAV、终端文字选择/搜索、Android 后台常驻服务。不能承诺进程被系统终止后的连接持续。
 
-第一里程碑：在 Mac、Android 真机上完成 SSH 登录、中文输入、vim/tmux 和终端尺寸变化验证。
+## 构建
 
-## 已落地的源码
+macOS：`scripts/build-macos.sh`，输出 `build/macos/PocketSSH.app`。图标沿用迁移前资源；本机构建使用 ad-hoc 签名，尚未公证。
 
-已加入 Flutter 响应式工作空间、空状态、主机搜索、快速连接表单校验、独立标签及命令草稿。桌面双击主机打开标签，移动端点击进入。配置仅保留在内存，退出后清空。
+Android（暂停，不执行构建）：安装 Rust 的 `aarch64-linux-android` target、Android SDK 36 与 NDK 28.2.13676358，运行 `scripts/build-android.sh`，输出 `build/app/outputs/apk/debug/app-debug.apk`。当前仅 ARM64、Android 8 及以上，Debug 签名。
 
-SSH、真实终端、安全存储、持久化和 WebDAV 尚未实现；界面不会模拟连接成功。连接适配接口位于 `lib/sessions/session.dart`。
+测试：`cargo test --lib`；检查：`cargo clippy --all-targets -- -D warnings`。
 
-## 本地运行
-
-当前开发环境尚未安装 Flutter SDK，以下步骤需在安装 Flutter 并通过 `flutter doctor` 后执行：
-
-```sh
-flutter create --platforms=macos,android --project-name pocketssh .
-flutter pub get
-flutter analyze
-flutter test
-flutter run -d macos
-```
-
-平台目录需要由 Flutter 工具生成。应用标识与发布签名尚未确定，生成的默认值仅供本地技术验证。Android 运行前连接设备并使用 `flutter devices` 查找设备编号。
-
-本轮未运行编译、静态分析或组件测试，尚不能视为 M1 验收通过。
+旧 Flutter 源码保留在仓库外迁移归档；其文档是历史资料。当前实现与验证边界见 `docs/development/native-migration.md`。

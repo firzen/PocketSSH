@@ -1,0 +1,29 @@
+[package]
+name = "pocketssh-core"
+version = "0.2.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+zeroize = { version = "1", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+quick-xml = { version = "0.38", features = ["serialize"] }
+url = "2"
+chrono = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+vt100 = "0.16"
+jni = "0.21"
+
+[dev-dependencies]
+rand10 = { package = "rand", version = "0.10" }
