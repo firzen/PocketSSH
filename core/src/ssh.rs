@@ -1222,6 +1222,7 @@ mod zmodem_ssh_tests;
 #[cfg(test)]
 mod cwd_tests {
     use super::*;
+    #[cfg(unix)]
     use std::io::Write;
     #[test]
     fn directory_reports_decode_fragmented_osc_and_standard_urls() {
@@ -1234,8 +1235,10 @@ mod cwd_tests {
         parser.process(b"\x1b]777;PocketSSH;cwd;invalid!\x07");
         assert_eq!(parser.callbacks().1.as_deref(),Some(path));
         parser.process(b"\x1b]7;file://remote-host/tmp/new%20directory\x1b\\");
+        #[cfg(unix)]
         assert_eq!(parser.callbacks().1.as_deref(),Some("/tmp/new directory"));
     }
+    #[cfg(unix)]
     #[test]
     fn bash_zsh_prompt_hooks_follow_cd_without_changing_configuration() {
         let root=std::env::temp_dir().join(format!("pocketssh-cwd-{:x}",rand::random::<u64>()));

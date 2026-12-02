@@ -7,3 +7,5 @@
 .DS_Store
 
 *.iml
+/windows/**/bin/
+/windows/**/obj/

@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 import Foundation
-let coreArchive = URL(fileURLWithPath: #filePath)
+let coreArchive = ProcessInfo.processInfo.environment["POCKETSSH_CORE_ARCHIVE"] ?? URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("target/release/libpocketssh_core.a").path
 let package = Package(name: "PocketSSH", platforms: [.macOS(.v14)], targets: [

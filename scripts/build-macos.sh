@@ -2,15 +2,23 @@
 set -eu
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
-cargo build --release
-binary_dir="$(swift build --package-path macos -c release --show-bin-path)"
+build_arch="${POCKETSSH_MACOS_ARCH:-$(uname -m)}"
+case "$build_arch" in
+    arm64) rust_target=aarch64-apple-darwin; swift_target=arm64-apple-macosx14.0 ;;
+    x86_64) rust_target=x86_64-apple-darwin; swift_target=x86_64-apple-macosx14.0 ;;
+    *) printf 'Unsupported macOS architecture: %s\n' "$build_arch" >&2; exit 1 ;;
+esac
+rustup target add "$rust_target"
+cargo build --locked --release --target "$rust_target"
+export POCKETSSH_CORE_ARCHIVE="$PWD/target/$rust_target/release/libpocketssh_core.a"
+binary_dir="$(swift build --package-path macos -c release --triple "$swift_target" --show-bin-path)"
 # SwiftPM does not track the Rust archive passed through unsafe linker flags.
-# Remove only the generated executable when necessary so the new core is linked.
-if [ target/release/libpocketssh_core.a -nt "$binary_dir/PocketSSH" ]; then
+if [ "$POCKETSSH_CORE_ARCHIVE" -nt "$binary_dir/PocketSSH" ]; then
     rm -f "$binary_dir/PocketSSH"
 fi
-swift build --package-path macos -c release
+swift build --package-path macos -c release --triple "$swift_target"
 app_path="build/macos/PocketSSH.app"
+if [ "$build_arch" != "$(uname -m)" ]; then app_path="build/macos-$build_arch/PocketSSH.app"; fi
 mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
 cp macos/Assets/AppIcon.icns "$app_path/Contents/Resources/AppIcon.icns"
 cp "$binary_dir/PocketSSH" "$app_path/Contents/MacOS/PocketSSH"
@@ -27,8 +35,8 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string><string>zh-Hant</string></array>
 <key>CFBundleName</key><string>PocketSSH</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.3</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>0.3.4</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -41,4 +49,8 @@ fi
 codesign --force --sign - "$app_path"
 codesign --verify --deep --strict "$app_path"
 printf '%s\n' "$app_path"
-swift scripts/relaunch-macos.swift "$PWD/$app_path"
+if [ "$build_arch" = "$(uname -m)" ] && [ "${POCKETSSH_SKIP_RELAUNCH:-0}" != 1 ]; then
+    swift scripts/relaunch-macos.swift "$PWD/$app_path"
+else
+    printf 'Built %s; native launch verification requires a matching Mac.\n' "$build_arch"
+fi

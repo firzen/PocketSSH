@@ -121,6 +121,18 @@ Output: `build/PocketSSH-android-arm64-debug.apk`. The original APK is also avai
 
 Currently built for ARM64 only, with Android 8.0 (API 26) as the minimum version and a debug signing certificate.
 
+### Windows (in development)
+
+The initial WPF / C# Windows client reuses the Rust core through its C ABI. It includes saved hosts, groups and search, session tabs, password/private-key authentication, host fingerprint verification, and terminal rendering/input. Local workspace data is encrypted with Windows DPAPI for the current user.
+
+On Windows x64, install the .NET 10 SDK, Rust MSVC toolchain, and Visual Studio C++ Build Tools, then run:
+
+```powershell
+./scripts/build-windows.ps1
+```
+
+Output: `build/PocketSSH-windows-x64.zip`, containing a self-contained app and the Rust DLL. The Windows workflow builds the package and runs core tests. Windows UI/runtime verification is still pending; Windows is not included in the existing release downloads. Cloud sync, transfer UI, terminal selection, appearance settings, and localization are not yet integrated in this client. See [Windows development notes](docs/development/windows.md).
+
 ### Checks
 
 ```sh
@@ -162,6 +174,7 @@ python3 scripts/generate-localizations.py
 core/          Rust SSH, terminal parsing, encryption, sync, and platform interfaces
 macos/         Native SwiftUI / AppKit interface
 android/       Native Kotlin interface
+windows/       Native WPF / C# Windows interface (in development)
 localization/  Shared translation catalog
 scripts/       Builds, relaunching, catalog generation, and local regressions
 docs/          Design, migration, and validation notes

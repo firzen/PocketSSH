@@ -1,0 +1,8 @@
+<Application x:Class="PocketSSH.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" StartupUri="MainWindow.xaml">
+ <Application.Resources>
+  <Style TargetType="Window"><Setter Property="Background" Value="#121920"/><Setter Property="Foreground" Value="#E5E8EB"/><Setter Property="FontFamily" Value="Segoe UI"/></Style>
+  <Style TargetType="PasswordBox"><Setter Property="Background" Value="#1C252E"/><Setter Property="Foreground" Value="#E5E8EB"/><Setter Property="CaretBrush" Value="#78D9B8"/><Setter Property="BorderBrush" Value="#34454F"/><Setter Property="Padding" Value="9"/><Setter Property="Margin" Value="0,4,0,10"/></Style>
+  <Style TargetType="Button"><Setter Property="Padding" Value="12,7"/><Setter Property="Margin" Value="4"/></Style>
+  <Style TargetType="TextBox"><Setter Property="Background" Value="#1C252E"/><Setter Property="Foreground" Value="#E5E8EB"/><Setter Property="CaretBrush" Value="#78D9B8"/><Setter Property="BorderBrush" Value="#34454F"/><Setter Property="Padding" Value="7"/><Setter Property="Margin" Value="0,3,0,9"/></Style>
+ </Application.Resources>
+</Application>

@@ -1,0 +1,29 @@
+<Window x:Class="PocketSSH.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="PocketSSH" Width="1180" Height="760" MinWidth="900" MinHeight="600" Background="#121920" Foreground="#E5E8EB" PreviewKeyDown="WindowKeyDown">
+ <Window.Resources>
+  <SolidColorBrush x:Key="Secondary" Color="#8A96A6"/>
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="#E5E8EB"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="10,6"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#34454F"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="TreeViewItem"><Setter Property="Foreground" Value="#E5E8EB"/><Setter Property="Padding" Value="5,6"/><Setter Property="FontSize" Value="12"/></Style>
+  <Style TargetType="TabItem">
+   <Setter Property="Foreground" Value="#8A96A6"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem"><Border x:Name="Surface" CornerRadius="7,7,0,0" Margin="2,3,2,0" Background="Transparent"><Grid><ContentPresenter ContentSource="Header" Margin="12,6"/><Border x:Name="Accent" Height="2" Background="Transparent" VerticalAlignment="Bottom" Margin="10,0"/></Grid></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="Surface" Property="Background" Value="#222E36"/><Setter TargetName="Accent" Property="Background" Value="#78D9B8"/><Setter Property="Foreground" Value="#E5E8EB"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </Window.Resources>
+ <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="260" MinWidth="220" MaxWidth="380"/><ColumnDefinition Width="1"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <DockPanel Background="#1C252E">
+   <Grid DockPanel.Dock="Top" Height="44" Margin="14,0,8,0"><TextBlock VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12" Text="▤  主机"/><Button HorizontalAlignment="Right" Content="＋" FontSize="20" ToolTip="新建连接（Ctrl+N）" Click="AddHost"/></Grid>
+   <Border DockPanel.Dock="Top" CornerRadius="5" Background="#121920" Margin="10,0,10,8"><DockPanel Margin="8,5"><TextBlock Text="⌕" Foreground="{StaticResource Secondary}" Margin="0,0,6,0" VerticalAlignment="Center"/><TextBox x:Name="Search" Background="Transparent" Foreground="#E5E8EB" CaretBrush="#78D9B8" BorderThickness="0" Padding="0" Margin="0" FontSize="11" TextChanged="SearchChanged" ToolTip="搜索主机或分组（Ctrl+Shift+F）"/></DockPanel></Border>
+   <Border DockPanel.Dock="Bottom" BorderBrush="#303A44" BorderThickness="0,1,0,0" Padding="6"><Button HorizontalAlignment="Left" Content="▶  连接所选主机" Click="ConnectHost" FontSize="12"/></Border>
+   <Grid><TreeView x:Name="Hosts" Background="Transparent" BorderThickness="0" MouseDoubleClick="ConnectHost" PreviewKeyDown="HostKeyDown" Padding="6"/><TextBlock x:Name="NoHosts" Text="暂无主机，点击 + 添加" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Secondary}" IsHitTestVisible="False"/></Grid>
+  </DockPanel>
+  <GridSplitter Grid.Column="1" Width="1" HorizontalAlignment="Stretch" Background="#303A44"/>
+  <Grid Grid.Column="2"><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="24"/></Grid.RowDefinitions>
+   <TabControl x:Name="Tabs" Background="#121920" BorderThickness="0" SelectionChanged="TabChanged">
+    <TabControl.Template><ControlTemplate TargetType="TabControl"><Grid><Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="*"/></Grid.RowDefinitions><Border Background="#1C252E" BorderBrush="#303A44" BorderThickness="0,0,0,1"><ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="8,0,0,0"><TabPanel IsItemsHost="True"/></ScrollViewer></Border><ContentPresenter Grid.Row="1" ContentSource="SelectedContent"/></Grid></ControlTemplate></TabControl.Template>
+   </TabControl>
+   <Grid x:Name="EmptyState" Background="#121920"><Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="*"/></Grid.RowDefinitions><Border Background="#1C252E" BorderBrush="#303A44" BorderThickness="0,0,0,1"><TextBlock Text="⌨  会话" Foreground="{StaticResource Secondary}" VerticalAlignment="Center" Margin="16,0" FontSize="12"/></Border><StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"><TextBlock Text="〉_" Foreground="#78D9B8" FontFamily="Consolas" FontSize="36" HorizontalAlignment="Center" Margin="0,0,0,14"/><TextBlock Text="没有打开的会话" FontSize="18" HorizontalAlignment="Center"/><TextBlock Text="双击左侧主机，或选中后按回车连接。" FontSize="12" Foreground="{StaticResource Secondary}" Margin="0,14"/><Button x:Name="FirstHost" Content="新建连接" Click="AddHost" Background="#78D9B8" Foreground="#121920" HorizontalAlignment="Center" Padding="15,10"/></StackPanel></Grid>
+   <DockPanel Grid.Row="1" Margin="12,0"><TextBlock x:Name="SessionCount" DockPanel.Dock="Right" Text="0 个会话" FontSize="10" Foreground="{StaticResource Secondary}" VerticalAlignment="Center"/><TextBlock x:Name="Status" Text="SSH · UTF-8" FontSize="10" Foreground="{StaticResource Secondary}" VerticalAlignment="Center"/></DockPanel>
+  </Grid>
+ </Grid>
+</Window>
