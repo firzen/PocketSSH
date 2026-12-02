@@ -9,6 +9,14 @@
 
 Built with a **shared Rust core and native SwiftUI and Kotlin interfaces**. The app is under active development and can be built locally. macOS builds use ad-hoc signing; Android builds use a debug signature.
 
+## Downloads
+
+Download the latest build from [GitHub Releases](https://github.com/firzen/PocketSSH/releases/latest).
+
+- **macOS 14+:** Intel (x86_64) ZIP containing `PocketSSH.app`; ad-hoc signed and not notarized. An Apple Silicon build is not included in this release.
+- **Android 8+:** ARM64 APK using a debug signing certificate. Updates require the same package name and signing certificate; do not uninstall to work around a signature mismatch.
+- Verify downloads against the release's `SHA256SUMS.txt`.
+
 ## From saved hosts to a terminal
 
 1. **Save a connection.** Enter the host, port, and username, choose password or private-key authentication, and optionally save credentials and assign a group.
