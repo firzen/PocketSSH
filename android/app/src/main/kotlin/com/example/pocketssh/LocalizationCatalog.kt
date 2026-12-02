@@ -482,4 +482,7 @@ internal val englishCatalog = mapOf(
         "下载文件保存失败" to "Could not save downloaded files",
         "选择其他目录" to "Choose another folder",
         "放弃保存" to "Discard files",
+        "配色" to "Color theme",
+        "亮色" to "Light",
+        "暗色" to "Dark",
 )

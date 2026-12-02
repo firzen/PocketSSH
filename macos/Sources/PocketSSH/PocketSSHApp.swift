@@ -219,27 +219,36 @@ struct ConnectSheet: View {
 }
 struct SessionPanel: View {
     @Environment(\.locale) private var uiLocale
+    @ObservedObject private var prefs = AppPreferences.shared
     @ObservedObject var session: SessionModel
     var reconnect: () -> Void
     var body: some View {
         let _ = uiLocale
-        VStack(spacing:4) {
+        VStack(spacing:0) {
             HStack(spacing:8) {
-                Text("\(session.host.user)@\(session.host.address):\(session.host.port)")
-                    .font(.system(.caption,design:.monospaced)).lineLimit(1).truncationMode(.middle)
+                Text("\(session.host.user)@\(session.host.address) · SSH · \(session.host.port)")
+                    .font(.system(size:13 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                SessionStatusMark(session:session)
-                Text(Localization.message(session.status)).font(.caption).textSelection(.enabled)
                 if session.closed || session.snapshot["ended"] as? Bool == true {
-                    Button(L("重新连接"),action:reconnect)
+                    SessionStatusMark(session:session)
+                    Button(L("重新连接"),action:reconnect).buttonStyle(.plain).foregroundStyle(Chrome.mint)
                 } else {
                     Menu {
+                        Text(Localization.message(session.status))
+                        Divider()
                         Button(L("断开")) { session.disconnect() }
                         Button(L("重新连接"),action:reconnect)
-                    } label: { Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L("会话操作"))
+                        Divider()
+                        ForEach([("Esc","\u{1b}"),("Tab","\t"),("Ctrl-C","\u{3}"),("Ctrl-D","\u{4}")],id:\.0) { item in
+                            Button(item.0) { session.send(item.1) }
+                        }
+                    } label: { Image(systemName:"ellipsis").foregroundStyle(Chrome.secondary) }
+                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L("会话操作"))
                 }
-            }.padding(.horizontal,14).padding(.vertical,8)
+            }.padding(.horizontal,18).frame(height:38).background(Chrome.sidebar)
+            Chrome.stroke.frame(height:1)
             TerminalView(acceptsFiles:session.status == "已连接" && !session.uploadBusy && !session.uploadSheet && !session.zmodemActive,filesDropped:{ session.acceptFiles($0) },frame:session.snapshot,focusRequest:session.focusRequest,input:{ session.send($0,key:$1,paste:$2) },resize:{ session.resize($0,$1) },scroll:{ _ = try? Core.call(["op":"scroll","id":session.handle,"lines":$0]) })
+                .padding(.horizontal,18).padding(.vertical,10).background(Chrome.terminal)
             ZmodemStatus(session:session)
             if !session.uploadMessage.isEmpty {
                 HStack {
@@ -251,7 +260,7 @@ struct SessionPanel: View {
                     Spacer()
                 }.padding(.horizontal,8)
             }
-            HStack { ForEach([("Esc","\u{1b}"),("Tab","\t"),("Ctrl-C","\u{3}"),("Ctrl-D","\u{4}")],id:\.0) { item in Button(item.0) { session.send(item.1) } }; Spacer();Text(L("⌘C 复制选中文本 · ⌘V 粘贴")).font(.caption) }.padding(6)
+
         }
         .sheet(isPresented:$session.uploadSheet) { UploadSheet(session:session) }
     }

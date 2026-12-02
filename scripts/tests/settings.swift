@@ -30,9 +30,16 @@ private func check(_ condition:Bool,_ message:String) throws {
         canvas.configure(prefs);canvas.layout()
         let restored=AppPreferences(defaults:defaults)
         try check(restored.terminalSize==28 && restored.terminalFont=="Menlo","Terminal preferences were not persisted")
-        try check(restored.terminalBackground==0x12151c && restored.terminalForeground==0xe5e5e5,"Legacy theme changed default colors")
+        try check(restored.terminalBackground==0x121920 && restored.terminalForeground==0xe5e5e5,"Legacy theme changed default colors")
+        let darkRows=rows,darkCols=cols
+        prefs.appearance="light";canvas.configure(prefs);canvas.layout()
+        let light=AppPreferences(defaults:defaults)
+        try check(light.appearance=="light" && light.terminalBackground==0xfafbf7 && light.terminalForeground==0x202326,"Light appearance was not persisted or terminal colors did not change")
+        try check(rows==darkRows && cols==darkCols,"Changing colors changed the terminal grid")
+        prefs.appearance="dark";canvas.configure(prefs);canvas.layout()
+        try check(AppPreferences(defaults:defaults).appearance=="dark","Dark appearance was not persisted")
         prefs.resetTerminal();canvas.configure(prefs);canvas.layout()
         try check(prefs.terminalSize==14 && prefs.terminalFont=="System","Reset did not restore terminal defaults")
-        print("PASS: isolated preferences, persistence, font resize updates grid, legacy theme ignored, reset")
+        print("PASS: isolated preferences, persistence, font resize updates grid, light and dark appearance, stable grid on recolor, legacy theme ignored, reset")
     }
 }

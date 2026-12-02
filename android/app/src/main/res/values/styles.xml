@@ -13,7 +13,14 @@
     </style>
     <style name="PocketSSHLightTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#0C7352</item>
+        <item name="android:colorAccent">#4D7D2D</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#202326</item>
+        <item name="android:textColorSecondary">#686B7C</item>
+        <item name="android:windowBackground">#F3F3F7</item>
+        <item name="android:statusBarColor">#F3F3F7</item>
+        <item name="android:navigationBarColor">#F3F3F7</item>
+        <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

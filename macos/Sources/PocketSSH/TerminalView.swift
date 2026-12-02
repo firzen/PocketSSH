@@ -130,7 +130,7 @@ class TerminalCanvas: NSView, NSTextInputClient {
     private var terminalBackground = 0x12151c
     private var terminalForeground = 0xe5e5e5
     func configure(_ prefs:AppPreferences) {
-        let key = "\(prefs.terminalSize):\(prefs.terminalFont)"
+        let key = "\(prefs.terminalSize):\(prefs.terminalFont):\(prefs.appearance)"
         guard key != preferenceKey else { return }; preferenceKey = key
         font = prefs.terminalFont == "System" ? NSFont.monospacedSystemFont(ofSize:prefs.terminalSize,weight:.regular) : NSFont(name:prefs.terminalFont,size:prefs.terminalSize) ?? NSFont.monospacedSystemFont(ofSize:prefs.terminalSize,weight:.regular)
         boldFont = NSFontManager.shared.convert(font,toHaveTrait:.boldFontMask)
@@ -170,10 +170,11 @@ class TerminalCanvas: NSView, NSTextInputClient {
         let value = "\(rows):\(cols)"
         if value != lastSize { lastSize = value; resize(rows,cols) }
     }
+    private var accentColor: NSColor { color(terminalBackground == 0xfafbf7 ? 0x4d7d2d : 0x78d9b8) }
     private func color(_ n: Int) -> NSColor {
         if let cached = colors[n] { return cached }
-        let n = n == 0x12151c ? terminalBackground : n == 0xe5e5e5 ? terminalForeground : n
-        let result = NSColor(red:CGFloat((n >> 16) & 255)/255,green:CGFloat((n >> 8) & 255)/255,blue:CGFloat(n & 255)/255,alpha:1)
+        let value = n == 0x12151c ? terminalBackground : n == 0xe5e5e5 ? terminalForeground : n
+        let result = NSColor(red:CGFloat((value >> 16) & 255)/255,green:CGFloat((value >> 8) & 255)/255,blue:CGFloat(value & 255)/255,alpha:1)
         if colors.count >= 512 { colors.removeAll(keepingCapacity:true) }
         colors[n] = result
         return result
@@ -195,9 +196,9 @@ class TerminalCanvas: NSView, NSTextInputClient {
         NSBezierPath(rect:bounds).addClip()
         defer {
             if dragActive {
-                NSColor.systemMint.setStroke()
+                accentColor.setStroke()
                 let border = NSBezierPath(rect:bounds.insetBy(dx:2,dy:2)); border.lineWidth = 3; border.stroke()
-                (L("松开以上传文件") as NSString).draw(at:NSPoint(x:20,y:20),withAttributes:[.font:NSFont.systemFont(ofSize:16),.foregroundColor:NSColor.systemMint,.backgroundColor:NSColor.black])
+                (L("松开以上传文件") as NSString).draw(at:NSPoint(x:20,y:20),withAttributes:[.font:NSFont.systemFont(ofSize:16),.foregroundColor:accentColor,.backgroundColor:color(0x12151c)])
             }
         }
         color(0x12151c).setFill(); dirtyRect.intersection(bounds).fill()
@@ -223,7 +224,7 @@ class TerminalCanvas: NSView, NSTextInputClient {
             }
         }
         if snapshot["hideCursor"] as? Bool != true, let cursor = snapshot["cursor"] as? [Int], cursor.count == 2 {
-            NSColor.systemMint.setStroke(); NSBezierPath(rect:NSRect(x:CGFloat(cursor[1])*characterWidth,y:CGFloat(cursor[0])*lineHeight,width:characterWidth,height:lineHeight)).stroke()
+            accentColor.setStroke(); NSBezierPath(rect:NSRect(x:CGFloat(cursor[1])*characterWidth,y:CGFloat(cursor[0])*lineHeight,width:characterWidth,height:lineHeight)).stroke()
             if marked.length > 0 { marked.draw(at:NSPoint(x:CGFloat(cursor[1])*characterWidth,y:CGFloat(cursor[0])*lineHeight)) }
         }
     }
@@ -287,7 +288,7 @@ class TerminalCanvas: NSView, NSTextInputClient {
     }
     override func doCommand(by selector: Selector) { }
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        marked = (string as? NSAttributedString) ?? NSAttributedString(string:string as? String ?? "",attributes:[.font:font,.foregroundColor:NSColor.systemMint]); invalidateCursor()
+        marked = (string as? NSAttributedString) ?? NSAttributedString(string:string as? String ?? "",attributes:[.font:font,.foregroundColor:accentColor]); invalidateCursor()
     }
     func unmarkText() { marked = NSAttributedString(string:""); invalidateCursor() }
     func selectedRange() -> NSRange { NSRange(location:0,length:0) }

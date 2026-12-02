@@ -2,20 +2,28 @@ import SwiftUI
 import AppKit
 
 enum Chrome {
-    static var background: Color { Color(red:0.071,green:0.098,blue:0.125) }
-    static var sidebar: Color { Color(red:0.110,green:0.145,blue:0.18) }
-    static var panel: Color { Color(red:0.135,green:0.18,blue:0.21) }
-    static var primary: Color { .white.opacity(0.9) }
-    static var stroke: Color { primary.opacity(0.1) }
-    static var secondary: Color { Color(red:0.54,green:0.59,blue:0.65) }
-    static var mint: Color { Color(red:0.47,green:0.85,blue:0.72) }
+    private static var light: Bool { AppPreferences.shared.isLight }
+    private static func color(_ value:Int) -> Color { Color(red:Double((value >> 16) & 255)/255,green:Double((value >> 8) & 255)/255,blue:Double(value & 255)/255) }
+    static var background: Color { color(light ? 0xf3f3f7 : 0x121920) }
+    static var sidebar: Color { color(light ? 0xf8f8fb : 0x1c252e) }
+    static var terminal: Color { color(light ? 0xfafbf7 : 0x121920) }
+    static var panel: Color { color(light ? 0xffffff : 0x222e36) }
+    static var primary: Color { color(light ? 0x202326 : 0xe6e6e6) }
+    static var stroke: Color { light ? color(0xe4e5ea) : Color.white.opacity(0.1) }
+    static var secondary: Color { color(light ? 0x686b7c : 0x8a96a6) }
+    static var mint: Color { color(light ? 0x4d7d2d : 0x78d9b8) }
+    static func hostColor(_ name:String) -> Color {
+        let index = name.utf8.reduce(0) { ($0 + Int($1)) % 3 }
+        return color((light ? [0x568bcc,0x8870c9,0x389da2] : [0x7aa5d8,0xa18bd4,0x70bec2])[index])
+    }
+    static var onAccent: Color { light ? .white : background }
 }
 
 struct AccentButton: ButtonStyle {
     var primary = true
     func makeBody(configuration:Configuration) -> some View {
         configuration.label.font(.system(size:12,weight:.semibold)).padding(.horizontal,15).padding(.vertical,10)
-            .foregroundStyle(primary ? Chrome.background : Chrome.primary)
+            .foregroundStyle(primary ? Chrome.onAccent : Chrome.primary)
             .background(primary ? Chrome.mint.opacity(configuration.isPressed ? 0.7 : 1) : Chrome.primary.opacity(configuration.isPressed ? 0.10 : 0.055),in:RoundedRectangle(cornerRadius:8))
     }
 }
@@ -88,18 +96,21 @@ struct Workspace: View {
         })
     }
     private func hostRow(_ host: Host) -> some View {
-        HStack(spacing:8) {
-            Image(systemName:"terminal").foregroundStyle(Chrome.secondary).frame(width:17)
-            Text(host.name).lineLimit(1)
+        HStack(spacing:12) {
+            Image(systemName:"server.rack").font(.system(size:16,weight:.medium)).foregroundStyle(Chrome.hostColor(host.name))
+                .frame(width:30,height:30).background(Chrome.hostColor(host.name).opacity(0.18),in:RoundedRectangle(cornerRadius:7))
+            Text(host.name).fontWeight(selectedHost == host.id ? .semibold : .regular).lineLimit(1)
             Spacer(minLength:4)
-            if model.tabs.contains(where: { $0.id == model.selected && $0.host.id == host.id }) {
-                Image(systemName:"arrow.right").font(.system(size:10 + prefs.interfaceSize)).foregroundStyle(Chrome.mint)
+            if model.tabs.contains(where: { $0.host.id == host.id && !$0.closed && $0.status == "已连接" }) {
+                Circle().fill(Chrome.mint).frame(width:8,height:8).accessibilityLabel(L("已连接"))
             }
-        }.font(.system(size:12 + prefs.interfaceSize)).padding(.vertical,3).contentShape(Rectangle())
-            .tag(host.id).help(L("{0}@{1}:{2} · 双击连接" ,host.user,host.address,host.port))
+        }.font(.system(size:14 + prefs.interfaceSize)).padding(.horizontal,12).frame(height:46)
+            .background(selectedHost == host.id ? Chrome.mint.opacity(0.16) : .clear,in:RoundedRectangle(cornerRadius:10))
+            .contentShape(RoundedRectangle(cornerRadius:10)).id(host.id)
+            .help(L("{0}@{1}:{2} · 双击连接" ,host.user,host.address,host.port))
+            .accessibilityAddTraits(selectedHost == host.id ? [.isSelected] : [])
             .onTapGesture(count:2) { openHost(host) }
             .simultaneousGesture(TapGesture().onEnded { selectHost(host) })
-            .listRowBackground(selectedHost == host.id ? Chrome.mint.opacity(0.16) : Color.clear)
             .contextMenu {
                 Button(L("连接")) { openHost(host) }
                 Button(L("编辑连接…")) { connecting = host }
@@ -107,49 +118,67 @@ struct Workspace: View {
     }
     private var hostTree: some View {
         ScrollViewReader { proxy in
-        List(selection:$selectedHost) {
-            ForEach(groups,id: \.self) { group in
-                DisclosureGroup(isExpanded:expanded(group)) {
-                    ForEach(filtered.filter { $0.group == group }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { host in
-                        hostRow(host)
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:4) {
+                    ForEach(groups,id: \.self) { group in
+                        Button { expanded(group).wrappedValue.toggle() } label: {
+                            HStack(spacing:10) {
+                                Image(systemName:expanded(group).wrappedValue ? "chevron.down" : "chevron.right").font(.system(size:11,weight:.semibold)).frame(width:12)
+                                Text(group == "未分组" ? L("未分组") : group).lineLimit(1)
+                                Spacer(minLength:0)
+                            }.font(.system(size:14 + prefs.interfaceSize,weight:.semibold)).padding(.horizontal,6).frame(height:38).contentShape(Rectangle())
+                        }.buttonStyle(.plain).padding(.top,12)
+                        if expanded(group).wrappedValue {
+                            ForEach(filtered.filter { $0.group == group }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { host in
+                                hostRow(host)
+                            }
+                        }
                     }
-                } label: {
-                    Label(group == "未分组" ? L("未分组") : group,systemImage:"folder").font(.system(size:12 + prefs.interfaceSize,weight:.medium))
+                }.padding(.horizontal,16).padding(.top,4).padding(.bottom,16)
+            }.focusable().focusEffectDisabled().focused($treeFocused)
+                .onKeyPress(.upArrow) { moveHost(-1) }
+                .onKeyPress(.downArrow) { moveHost(1) }
+                .onKeyPress(.leftArrow) {
+                    guard let host = model.hosts.first(where: { $0.id == selectedHost }) else { return .ignored }
+                    collapsedGroups.insert(host.group); return .handled
                 }
-            }
-        }.listStyle(.sidebar).scrollContentBackground(.hidden).focused($treeFocused)
-            .onKeyPress(.upArrow) { moveHost(-1) }
-            .onKeyPress(.downArrow) { moveHost(1) }
-            .onChange(of:selectedHost) { _,id in if treeFocused, let id { proxy.scrollTo(id) } }
-            .onKeyPress(.return) { connectSelected(); return .handled }
-            .overlay {
-                if filtered.isEmpty {
-                    Text(query.isEmpty ? L("暂无主机，点击 + 添加") : L("没有匹配的主机"))
-                        .font(.system(size:12 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).allowsHitTesting(false)
+                .onKeyPress(.rightArrow) {
+                    guard let host = model.hosts.first(where: { $0.id == selectedHost }) else { return .ignored }
+                    collapsedGroups.remove(host.group); return .handled
                 }
-            }
-    }
+                .onChange(of:selectedHost) { _,id in if treeFocused, let id { proxy.scrollTo(id) } }
+                .onKeyPress(.return) { connectSelected(); return .handled }
+                .overlay {
+                    if filtered.isEmpty {
+                        Text(query.isEmpty ? L("暂无主机，点击 + 添加") : L("没有匹配的主机"))
+                            .font(.system(size:13 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).allowsHitTesting(false)
+                    }
+                }
+        }
     }
     private var sidebar: some View {
         VStack(spacing:0) {
             HStack {
-                Label(L("主机"),systemImage:"server.rack").font(.system(size:12 + prefs.interfaceSize,weight:.semibold))
+                Text(L("主机")).font(.system(size:23 + prefs.interfaceSize,weight:.bold))
                 Spacer()
-                Button(action:newHost) { Image(systemName:"plus") }.buttonStyle(.plain).keyboardShortcut("n",modifiers:.command).help(L("新建连接（⌘N）"))
-            }.padding(.horizontal,14).frame(height:44)
+                Button(action:newHost) { Image(systemName:"plus").font(.system(size:12,weight:.semibold)).foregroundStyle(Chrome.onAccent).frame(width:30,height:30).background(Chrome.mint,in:RoundedRectangle(cornerRadius:7)) }.buttonStyle(.plain).keyboardShortcut("n",modifiers:.command).help(L("新建连接（⌘N）"))
+            }.padding(.horizontal,20).frame(height:62)
             HStack(spacing:6) {
                 Image(systemName:"magnifyingglass").foregroundStyle(Chrome.secondary)
                 TextField(L("搜索主机或分组"),text:$query).textFieldStyle(.plain).focused($searchFocused)
                 if !query.isEmpty { Button { query = "" } label: { Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain) }
-            }.font(.system(size:11 + prefs.interfaceSize)).padding(8).background(Chrome.background,in:RoundedRectangle(cornerRadius:5)).padding(.horizontal,10).padding(.bottom,8)
-            Divider()
+            }.font(.system(size:12 + prefs.interfaceSize)).padding(.horizontal,12).frame(height:38).background(Chrome.background,in:RoundedRectangle(cornerRadius:10)).overlay(RoundedRectangle(cornerRadius:10).stroke(Chrome.stroke,lineWidth:1)).padding(.horizontal,16).padding(.bottom,8)
             hostTree
             Divider()
-            HStack {
-                Button(action:connectSelected) { Label(L("连接所选主机"),systemImage:"play.fill") }.disabled(selectedHost == nil)
-                Spacer()
-            }.buttonStyle(.borderless).font(.system(size:12 + prefs.interfaceSize)).padding(12)
-        }.frame(minWidth:220,idealWidth:260,maxWidth:380).background(Chrome.sidebar)
+            HStack(spacing:0) {
+                Button { openSettings() } label: { Label(L("设置"),systemImage:"gearshape").frame(maxWidth:.infinity) }
+                Divider().frame(height:18)
+                Button { prefs.section = "同步"; openSettings() } label: {
+                    HStack(spacing:8) { Image(systemName:"arrow.triangle.2.circlepath").foregroundStyle(Chrome.mint); Text(L("同步")) }.frame(maxWidth:.infinity)
+                }.help(autoSync.status.isEmpty ? L("同步设置") : Localization.message(autoSync.status))
+            }.buttonStyle(.plain).font(.system(size:13 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).frame(height:48)
+
+        }.frame(minWidth:220,idealWidth:280,maxWidth:380).background(Chrome.sidebar)
     }
     private var topbar: some View {
         HStack(spacing:8) {
@@ -157,7 +186,7 @@ struct Workspace: View {
                 Label(L("会话"),systemImage:"terminal").foregroundStyle(Chrome.secondary)
             } else {
                 ScrollView(.horizontal) {
-                    HStack(spacing:3) {
+                    HStack(spacing:8) {
                         ForEach(model.tabs) { tab in
                             SessionTab(session:tab,selected:model.selected == tab.id,select: {
                                 model.selected = tab.id; focusTerminal()
@@ -167,9 +196,7 @@ struct Workspace: View {
                 }
             }
             Spacer(minLength:0)
-            Button { openSettings() } label: { Image(systemName:"gearshape") }
-                .buttonStyle(.borderless).help(L("设置")).accessibilityLabel(L("设置"))
-        }.padding(.horizontal,10).frame(height:44).background(Chrome.sidebar)
+        }.padding(.horizontal,10).frame(height:54).background(Chrome.sidebar)
     }
     private var sessions: some View {
         VStack(spacing:0) {
@@ -197,10 +224,10 @@ struct Workspace: View {
                 Divider()
                 sessions
                 HStack {
-                    Button { prefs.section = "同步"; openSettings() } label: { Text(autoSync.status.isEmpty ? "SSH · UTF-8" : Localization.message(autoSync.status)).lineLimit(1) }.buttonStyle(.plain).help(L("同步设置")); Spacer(); Text(L("{0} 个会话" ,model.tabs.count))
-                }.font(.system(size:10 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).padding(.horizontal,12).frame(height:24)
+                    Spacer(); Text("SSH · UTF-8"); Divider().frame(height:12); Text(L("{0} 个会话" ,model.tabs.count))
+                }.font(.system(size:11 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).padding(.horizontal,18).frame(height:34).background(Chrome.sidebar).overlay(alignment:.top) { Chrome.stroke.frame(height:1) }
             }.frame(minWidth:600,maxWidth:.infinity,maxHeight:.infinity)
-        }.background(Chrome.background).foregroundStyle(Chrome.primary).frame(minWidth:900,minHeight:600)
+        }.background(Chrome.background).foregroundStyle(Chrome.primary).tint(Chrome.mint).frame(minWidth:900,minHeight:600)
             .background(SessionWindowShortcuts(closeSession: {
                 guard let tab = model.tabs.first(where: { $0.id == model.selected }) ?? model.tabs.last else { return false }
                 model.close(tab)
@@ -231,7 +258,7 @@ struct SessionTab:View {
     let selected:Bool;let select:()->Void;let close:()->Void
     var body:some View {
         let _ = uiLocale
-        HStack(spacing:9) {Button(action:select){HStack(spacing:7){SessionStatusMark(session:session);Text(session.host.name).lineLimit(1)}};Button(action:close){Image(systemName:"xmark").font(.system(size:9))}.help(L("关闭会话"))}.buttonStyle(.plain).font(.system(size:12 + prefs.interfaceSize)).padding(.horizontal,14).padding(.vertical,10).background(selected ? Chrome.panel : Color.clear,in:RoundedRectangle(cornerRadius:7)).overlay(alignment:.bottom){if selected {Rectangle().fill(Chrome.mint).frame(height:2).padding(.horizontal,10)}}
+        HStack(spacing:9) {Button(action:select){HStack(spacing:7){Text(session.host.name).lineLimit(1)}};Button(action:close){Image(systemName:"xmark").font(.system(size:9))}.help(L("关闭会话"))}.buttonStyle(.plain).font(.system(size:14 + prefs.interfaceSize)).padding(.horizontal,16).frame(height:38).background(selected ? Chrome.mint.opacity(0.16) : Chrome.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:7)).overlay(alignment:.bottom){if selected {Rectangle().fill(Chrome.mint).frame(height:2).padding(.horizontal,10)}}
     }
 }
 

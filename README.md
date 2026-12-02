@@ -35,7 +35,7 @@ On macOS, resize the sidebar, expand groups, search hosts, double-click to conne
 - **Terminal interaction:** arrow and control keys, alternate screen, bracketed paste, PTY resizing, and up to 5,000 lines of scrollback.
 - **macOS selection:** drag to select text and copy across lines, including wide characters; use ⌘V to paste.
 - **macOS keyboard behavior:** the terminal gains focus after connecting. ⌘W closes the current session, with confirmation for active connections. Reopen a closed window from the Dock.
-- **Appearance:** adjust interface and terminal text sizes on macOS, and choose a terminal font. Android includes Noto Sans Mono CJK SC and adjustable terminal text size.
+- **Appearance:** choose Light or Dark on macOS and Android; the choice is saved locally and also applies to the terminal. Adjust interface and terminal text sizes on macOS, and choose a terminal font. Android includes Noto Sans Mono CJK SC and adjustable terminal text size.
 - **Languages:** English and Simplified Chinese. The default language follows the system automatically on first launch. Choose System default, English, or Simplified Chinese in macOS Settings → Appearance or Android Settings → Language; the choice is saved locally and takes effect immediately without disconnecting SSH sessions. Chinese language preferences use Chinese; other languages fall back to English. Host names, custom groups, credentials, and server output are never translated.
 
 ## Drag-and-drop uploads on macOS

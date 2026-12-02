@@ -45,9 +45,11 @@ class TerminalView(context: Context) : View(context) {
         }
     private var regularTypeface=TerminalFonts.face(context,TerminalFonts.DEFAULT)
     private var boldTypeface=TerminalFonts.face(context,TerminalFonts.DEFAULT,true)
-    private val themeBackground=0x12151c
-    private val themeForeground=0xe5e5e5
-    fun configureStyle(family:String) {
+    private var themeBackground=0x121920
+    private var themeForeground=0xe5e5e5
+    fun configureStyle(family:String,light:Boolean=false) {
+        themeBackground=if(light) 0xfafbf7 else 0x121920
+        themeForeground=if(light) 0x202326 else 0xe5e5e5
         regularTypeface=TerminalFonts.face(context,family)
         boldTypeface=TerminalFonts.face(context,family,true)
         paint.typeface=regularTypeface
@@ -147,7 +149,7 @@ class TerminalView(context: Context) : View(context) {
         val cursor = snapshot.optJSONArray("cursor")
         if (!snapshot.optBoolean("hideCursor") && cursor != null) {
             val x = cursor.getInt(1)*cellWidth; val y = cursor.getInt(0)*cellHeight
-            paint.color = Color.rgb(120,230,190);paint.style = Paint.Style.STROKE
+            paint.color = Color.BLACK or (if(themeBackground==0xfafbf7) 0x4d7d2d else 0x78d9b8);paint.style = Paint.Style.STROKE
             canvas.drawRect(x,y,x+cellWidth,y+cellHeight,paint);paint.style = Paint.Style.FILL
             if (composing.isNotEmpty()) canvas.drawText(composing,x,y-metricsPaint.fontMetrics.ascent,paint)
         }

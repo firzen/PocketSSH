@@ -480,4 +480,7 @@ let englishCatalog: [String: String] = [
         "下载文件保存失败": "Could not save downloaded files",
         "选择其他目录": "Choose another folder",
         "放弃保存": "Discard files",
+        "配色": "Color theme",
+        "亮色": "Light",
+        "暗色": "Dark",
 ]

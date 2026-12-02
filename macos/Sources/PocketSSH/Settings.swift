@@ -20,6 +20,31 @@ struct PreferencesView: View {
         // Include icon, spacing, row padding and sidebar padding without compressing titles.
         return max(180,ceil(titleWidth) + 70)
     }
+    private func themeOption(_ appearance:String) -> some View {
+        let light = appearance == "light"
+        let selected = prefs.appearance == appearance
+        let background = Color(nsColor:NSColor(rgb:light ? 0xf3f3f7 : 0x121920))
+        let panel = Color(nsColor:NSColor(rgb:light ? 0xffffff : 0x222e36))
+        let accent = Color(nsColor:NSColor(rgb:light ? 0x4d7d2d : 0x78d9b8))
+        return Button { prefs.appearance = appearance } label: {
+            VStack(spacing:10) {
+                HStack(spacing:8) {
+                    RoundedRectangle(cornerRadius:4).fill(panel).frame(width:30)
+                    VStack(alignment:.leading,spacing:9) {
+                        RoundedRectangle(cornerRadius:2).fill(accent).frame(width:65,height:4)
+                        RoundedRectangle(cornerRadius:2).fill(accent.opacity(0.35)).frame(height:4)
+                        RoundedRectangle(cornerRadius:2).fill(accent.opacity(0.35)).frame(width:45,height:4)
+                        Spacer(minLength:0)
+                    }.padding(.top,10)
+                }.padding(10).frame(height:80).background(background,in:RoundedRectangle(cornerRadius:8))
+                HStack(spacing:6) {
+                    Text(L(light ? "亮色" : "暗色"))
+                    if selected { Image(systemName:"checkmark.circle.fill").foregroundStyle(Chrome.mint) }
+                }.font(.system(size:13,weight:selected ? .semibold : .regular)).frame(maxWidth:.infinity)
+            }.padding(10).background(Chrome.panel,in:RoundedRectangle(cornerRadius:12))
+                .overlay(RoundedRectangle(cornerRadius:12).stroke(selected ? Chrome.mint : Chrome.stroke,lineWidth:selected ? 2 : 1))
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
     var body: some View {
         let _ = uiLocale
         HStack(spacing:0) {
@@ -32,7 +57,7 @@ struct PreferencesView: View {
                                 .lineLimit(1).fixedSize(horizontal:true,vertical:false)
                             Spacer(minLength:0)
                         }
-                            .font(.system(size:13)).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,10).frame(height:34)
+                            .font(.system(size:13)).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,10).frame(height:40)
                             .background(prefs.section == item ? Chrome.mint.opacity(0.16) : .clear,in:RoundedRectangle(cornerRadius:6))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).frame(maxWidth:.infinity)
@@ -87,6 +112,10 @@ struct PreferencesView: View {
             else {
                 Form {
                     if prefs.section == "外观" {
+                        VStack(alignment:.leading,spacing:12) {
+                            Text(L("配色")).font(.headline)
+                            HStack(spacing:14) { themeOption("light"); themeOption("dark") }
+                        }.padding(.vertical,6)
                         Picker(L("语言"),selection:$prefs.language) {
                             Text(L("跟随系统")).tag("system")
                             Text("English").tag("en")
@@ -106,11 +135,11 @@ struct PreferencesView: View {
                         Button(L("恢复默认"),action:prefs.resetTerminal)
                     }
                     Text(L("更改即时生效，仅保存在本机。")).font(.caption).foregroundStyle(.secondary)
-                }.formStyle(.grouped).controlSize(.small).frame(maxWidth:.infinity)
+                }.formStyle(.grouped).controlSize(.regular).frame(maxWidth:.infinity)
             }
             }
             }.frame(width:530).clipped()
-        }.frame(width:sidebarWidth + 531,height:560).background(Chrome.background).foregroundStyle(Chrome.primary)
+        }.frame(width:sidebarWidth + 531,height:620).background(Chrome.background).foregroundStyle(Chrome.primary)
         .tint(Chrome.mint).preferredColorScheme(prefs.scheme)
         .onAppear {
             syncPassword=Vault.store.password ?? "";syncConfirm=syncPassword;rememberPassword=Vault.store.remembersPassword
