@@ -12,6 +12,14 @@ struct PreferencesView: View {
     @State private var rememberPassword = false
     @State private var passwordStatus = ""
     @State private var showSecurity = true
+    private var sidebarWidth: CGFloat {
+        let font = NSFont.systemFont(ofSize:13)
+        let titleWidth = ["外观","终端","同步"].map {
+            (L($0) as NSString).size(withAttributes:[.font:font]).width
+        }.max() ?? 0
+        // Include icon, spacing, row padding and sidebar padding without compressing titles.
+        return max(180,ceil(titleWidth) + 70)
+    }
     var body: some View {
         let _ = uiLocale
         HStack(spacing:0) {
@@ -21,6 +29,7 @@ struct PreferencesView: View {
                     Button { prefs.section = item } label: {
                         HStack(spacing:8) {
                             Label(L(item),systemImage:item == "外观" ? "paintpalette" : item == "终端" ? "terminal" : "arrow.triangle.2.circlepath")
+                                .lineLimit(1).fixedSize(horizontal:true,vertical:false)
                             Spacer(minLength:0)
                         }
                             .font(.system(size:13)).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,10).frame(height:34)
@@ -29,7 +38,7 @@ struct PreferencesView: View {
                     }.buttonStyle(.plain).frame(maxWidth:.infinity)
                 }
                 Spacer()
-            }.padding(10).frame(width:140).background(Chrome.sidebar).layoutPriority(1)
+            }.padding(10).frame(width:sidebarWidth).background(Chrome.sidebar).layoutPriority(1)
             Divider()
             Group {
             VStack(alignment:.leading,spacing:0) {
@@ -101,7 +110,7 @@ struct PreferencesView: View {
             }
             }
             }.frame(width:530).clipped()
-        }.frame(width:671,height:560).background(Chrome.background).foregroundStyle(Chrome.primary)
+        }.frame(width:sidebarWidth + 531,height:560).background(Chrome.background).foregroundStyle(Chrome.primary)
         .tint(Chrome.mint).preferredColorScheme(prefs.scheme)
         .onAppear {
             syncPassword=Vault.store.password ?? "";syncConfirm=syncPassword;rememberPassword=Vault.store.remembersPassword
