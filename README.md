@@ -13,8 +13,9 @@ Built with a **shared Rust core and native SwiftUI and Kotlin interfaces**. The 
 
 Download the latest build from [GitHub Releases](https://github.com/firzen/PocketSSH/releases/latest).
 
-- **macOS 14+:** Intel (x86_64) ZIP containing `PocketSSH.app`; ad-hoc signed and not notarized. An Apple Silicon build is not included in this release.
+- **macOS 14+:** separate Apple Silicon (ARM64) and Intel (x86_64) ZIPs containing `PocketSSH.app`; ad-hoc signed and not notarized.
 - **Android 8+:** ARM64 APK using a debug signing certificate. Updates require the same package name and signing certificate; do not uninstall to work around a signature mismatch.
+- **Windows x64:** initial unsigned WPF client with a self-contained .NET runtime. Extract the entire ZIP and run `PocketSSH.exe`. Feature limitations are listed below.
 - Verify downloads against the release's `SHA256SUMS.txt`.
 
 ## From saved hosts to a terminal
@@ -131,7 +132,7 @@ On Windows x64, install the .NET 10 SDK, Rust MSVC toolchain, and Visual Studio 
 ./scripts/build-windows.ps1
 ```
 
-Output: `build/PocketSSH-windows-x64.zip`, containing a self-contained app and the Rust DLL. The Windows workflow builds the package and runs core tests. Windows UI/runtime verification is still pending; Windows is not included in the existing release downloads. Cloud sync, transfer UI, terminal selection, appearance settings, and localization are not yet integrated in this client. See [Windows development notes](docs/development/windows.md).
+Output: `build/PocketSSH-windows-x64.zip`, containing a self-contained app and the Rust DLL. The Windows workflow builds the package and runs core tests. Windows CI checks the packaged Rust core and WPF startup; interactive Windows UI/SSH verification is still pending. Cloud sync, transfer UI, terminal selection, appearance settings, and localization are not yet integrated in this client. See [Windows development notes](docs/development/windows.md).
 
 ### Checks
 
