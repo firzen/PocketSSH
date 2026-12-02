@@ -197,7 +197,7 @@ class TerminalCanvas: NSView, NSTextInputClient {
             if dragActive {
                 NSColor.systemMint.setStroke()
                 let border = NSBezierPath(rect:bounds.insetBy(dx:2,dy:2)); border.lineWidth = 3; border.stroke()
-                ("松开以上传文件" as NSString).draw(at:NSPoint(x:20,y:20),withAttributes:[.font:NSFont.systemFont(ofSize:16),.foregroundColor:NSColor.systemMint,.backgroundColor:NSColor.black])
+                (L("松开以上传文件") as NSString).draw(at:NSPoint(x:20,y:20),withAttributes:[.font:NSFont.systemFont(ofSize:16),.foregroundColor:NSColor.systemMint,.backgroundColor:NSColor.black])
             }
         }
         color(0x12151c).setFill(); dirtyRect.intersection(bounds).fill()

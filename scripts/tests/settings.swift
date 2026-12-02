@@ -10,6 +10,14 @@ private func check(_ condition:Bool,_ message:String) throws {
         let defaults=UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
         let prefs=AppPreferences(defaults:defaults)
+        try check(prefs.language == "system","New installations must follow the system language")
+        prefs.language = "en"
+        try check(AppPreferences(defaults:defaults).language == "en","Language choice was not persisted")
+        try check(prefs.locale.language.languageCode?.identifier == "en","English locale was not applied")
+        prefs.language = "zh"
+        try check(prefs.locale.language.languageCode?.identifier == "zh","Chinese locale was not applied")
+        prefs.language = "system"
+        try check(AppPreferences(defaults:defaults).language == "system","System language choice was not persisted")
         let canvas=TerminalCanvas(frame:NSRect(x:0,y:0,width:800,height:480))
         var rows=0,cols=0
         canvas.resize={ rows=$0;cols=$1 }

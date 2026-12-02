@@ -79,10 +79,10 @@ class TerminalView(context: Context) : View(context) {
         setOnClickListener { requestFocus(); (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(this,InputMethodManager.SHOW_IMPLICIT) }
         setOnLongClickListener {
             PopupMenu(context,this).apply {
-                menu.add("复制当前屏幕"); menu.add("粘贴")
+                menu.add(L("复制当前屏幕")); menu.add(L("粘贴"))
                 setOnMenuItemClickListener {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    if (it.title == "复制当前屏幕") clipboard.setPrimaryClip(ClipData.newPlainText("Terminal",snapshot.optString("text")))
+                    if (it.title == L("复制当前屏幕")) clipboard.setPrimaryClip(ClipData.newPlainText("Terminal",snapshot.optString("text")))
                     else clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { text -> input(text,false,true) }
                     true
                 }; show()

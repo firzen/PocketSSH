@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 struct PreferencesView: View {
+    @Environment(\.locale) private var uiLocale
     @ObservedObject private var prefs = AppPreferences.shared
     @ObservedObject var workspace: WorkspaceModel
     @ObservedObject private var autoSync = AutoSync.shared
@@ -12,13 +13,14 @@ struct PreferencesView: View {
     @State private var passwordStatus = ""
     @State private var showSecurity = true
     var body: some View {
+        let _ = uiLocale
         HStack(spacing:0) {
             VStack(alignment:.leading,spacing:4) {
-                Text("设置").font(.system(size:15,weight:.semibold)).padding(.horizontal,10).padding(.bottom,10)
+                Text(L("设置")).font(.system(size:15,weight:.semibold)).padding(.horizontal,10).padding(.bottom,10)
                 ForEach(["外观","终端","同步"],id:\.self) { item in
                     Button { prefs.section = item } label: {
                         HStack(spacing:8) {
-                            Label(item,systemImage:item == "外观" ? "paintpalette" : item == "终端" ? "terminal" : "arrow.triangle.2.circlepath")
+                            Label(L(item),systemImage:item == "外观" ? "paintpalette" : item == "终端" ? "terminal" : "arrow.triangle.2.circlepath")
                             Spacer(minLength:0)
                         }
                             .font(.system(size:13)).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,10).frame(height:34)
@@ -31,32 +33,32 @@ struct PreferencesView: View {
             Divider()
             Group {
             VStack(alignment:.leading,spacing:0) {
-            Text(prefs.section).font(.title2.bold()).padding(.horizontal,22).padding(.top,22)
+            Text(L(prefs.section)).font(.title2.bold()).padding(.horizontal,22).padding(.top,22)
             if prefs.section == "同步" {
                 if Vault.store.password != nil {
                     ScrollView {
                         VStack(alignment:.leading,spacing:10) {
                             DisclosureGroup(isExpanded:$showSecurity) {
                                 VStack(alignment:.leading,spacing:8) {
-                                    HStack(alignment:.top,spacing:12) {
-                                        LabeledContent("全局加密密码") {
-                                            SecureField("至少 6 个字符",text:$syncPassword)
+                                    VStack(alignment:.leading,spacing:8) {
+                                        LabeledContent(L("全局加密密码")) {
+                                            SecureField(L("至少 6 个字符"),text:$syncPassword)
                                         }
-                                        LabeledContent("确认密码") {
-                                            SecureField("再次输入相同密码",text:$syncConfirm)
+                                        LabeledContent(L("确认密码")) {
+                                            SecureField(L("再次输入相同密码"),text:$syncConfirm)
                                         }
                                     }.font(.caption)
-                                    Toggle("在本机保存密码，自动解锁",isOn:Binding(get:{rememberPassword},set:{enabled in
+                                    Toggle(L("在本机保存密码，自动解锁"),isOn:Binding(get:{rememberPassword},set:{enabled in
                                         do {try Vault.store.setRemembered(enabled);rememberPassword=enabled;passwordStatus=""}
                                         catch {passwordStatus=error.localizedDescription}
                                     }))
-                                    Text(passwordStatus.isEmpty ? "本机与云端共用；更换密码需成功同步或确认重建云端。" : passwordStatus)
+                                    Text(passwordStatus.isEmpty ? L("本机与云端共用；更换密码需成功同步或确认重建云端。") : passwordStatus)
                                         .font(.caption).foregroundStyle(Chrome.secondary)
                                 }.textFieldStyle(.roundedBorder).controlSize(.small).padding(.top,6).disabled(autoSync.busy)
                             } label: {
-                                Label("加密与自动解锁",systemImage:"lock").font(.headline)
+                                Label(L("加密与自动解锁"),systemImage:"lock").font(.headline)
                             }.padding(.horizontal,16).padding(.vertical,10).background(Chrome.panel,in:RoundedRectangle(cornerRadius:10))
-                            Picker("同步存储",selection:$syncProvider) {
+                            Picker(L("同步存储"),selection:$syncProvider) {
                                 Text("S3 / R2").tag("s3")
                                 Text("OneDrive").tag("onedrive")
                             }.pickerStyle(.segmented).labelsHidden().disabled(autoSync.busy)
@@ -66,29 +68,35 @@ struct PreferencesView: View {
                                 SyncSheet(workspace:workspace,password:$syncPassword,confirm:$syncConfirm,rememberPassword:rememberPassword)
                             }
                             if !autoSync.status.isEmpty {
-                                Label(autoSync.status,systemImage:"arrow.triangle.2.circlepath")
+                                Label(Localization.message(autoSync.status),systemImage:"arrow.triangle.2.circlepath")
                                     .font(.caption).foregroundStyle(Chrome.secondary)
                             }
                         }.padding(.horizontal,22).padding(.vertical,10)
                     }.scrollBounceBehavior(.basedOnSize)
-                } else { Text("请先在主窗口解锁本机资料，再打开同步设置。").padding().frame(width:530) }
+                } else { Text(L("请先在主窗口解锁本机资料，再打开同步设置。")).padding().frame(width:530) }
             }
             else {
                 Form {
                     if prefs.section == "外观" {
-                        Picker("界面字号",selection:$prefs.interfaceSize) { Text("小").tag(-1.0); Text("标准").tag(0.0); Text("大").tag(2.0) }.pickerStyle(.segmented)
-                        Button("恢复默认") { prefs.interfaceSize = 0 }
+                        Picker(L("语言"),selection:$prefs.language) {
+                            Text(L("跟随系统")).tag("system")
+                            Text("English").tag("en")
+                            Text("简体中文").tag("zh")
+                        }
+                        Text(L("语言切换立即生效，不会断开 SSH 会话。")).font(.caption).foregroundStyle(.secondary)
+                        Picker(L("界面字号"),selection:$prefs.interfaceSize) { Text(L("小")).tag(-1.0); Text(L("标准")).tag(0.0); Text(L("大")).tag(2.0) }.pickerStyle(.segmented)
+                        Button(L("恢复默认")) { prefs.interfaceSize = 0 }
                     } else {
-                        Picker("等宽字体",selection:$prefs.terminalFont) { Text("系统等宽").tag("System"); Text("Menlo").tag("Menlo"); Text("Monaco").tag("Monaco") }
-                        Stepper("字号：\(Int(prefs.terminalSize)) pt",value:$prefs.terminalSize,in:8...28)
-                        Text("user@server ~ % ls -la\nDocuments  Downloads  README.md\n连接成功 · UTF-8")
+                        Picker(L("等宽字体"),selection:$prefs.terminalFont) { Text(L("系统等宽")).tag("System"); Text("Menlo").tag("Menlo"); Text("Monaco").tag("Monaco") }
+                        Stepper(L("字号：{0} pt" ,Int(prefs.terminalSize)),value:$prefs.terminalSize,in:8...28)
+                        Text(L("user@server ~ % ls -la\nDocuments  Downloads  README.md\n连接成功 · UTF-8"))
                             .font(.custom(prefs.terminalFont == "System" ? "Menlo" : prefs.terminalFont,size:prefs.terminalSize))
                             .foregroundStyle(Color(nsColor:NSColor(rgb:prefs.terminalForeground)))
                             .padding(12).frame(maxWidth:.infinity,alignment:.leading)
                             .background(Color(nsColor:NSColor(rgb:prefs.terminalBackground)),in:RoundedRectangle(cornerRadius:8))
-                        Button("恢复默认",action:prefs.resetTerminal)
+                        Button(L("恢复默认"),action:prefs.resetTerminal)
                     }
-                    Text("更改即时生效，仅保存在本机。").font(.caption).foregroundStyle(.secondary)
+                    Text(L("更改即时生效，仅保存在本机。")).font(.caption).foregroundStyle(.secondary)
                 }.formStyle(.grouped).controlSize(.small).frame(maxWidth:.infinity)
             }
             }

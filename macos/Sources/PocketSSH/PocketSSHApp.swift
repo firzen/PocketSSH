@@ -39,9 +39,9 @@ import CryptoKit
         do {
             if let data = try Vault.read("hosts.v1") { hosts = try JSONDecoder().decode([Host].self,from:data) }
             if let data = try Vault.read("trust.v1") { trusted = try JSONDecoder().decode([String:String].self,from:data) }
-        } catch { storageReady = false;message = "本机加密资料读取失败，禁止覆盖已有资料。" }
+        } catch { storageReady = false;message = L("本机加密资料读取失败，禁止覆盖已有资料。") }
     }
-    func persist(_ list: [Host]) throws { guard !AutoSync.shared.busy else { throw CoreFailure(message:"同步进行中，请稍后保存主机") }; guard storageReady else { throw CoreFailure(message:"本机加密资料尚未成功读取，禁止覆盖已有资料") }; try Vault.save(JSONEncoder().encode(list),account:"hosts.v1") }
+    func persist(_ list: [Host]) throws { guard !AutoSync.shared.busy else { throw CoreFailure(message:L("同步进行中，请稍后保存主机")) }; guard storageReady else { throw CoreFailure(message:L("本机加密资料尚未成功读取，禁止覆盖已有资料")) }; try Vault.save(JSONEncoder().encode(list),account:"hosts.v1") }
     func connect(_ host: Host, credential: Credential, save: Bool, remember: Bool) {
         do {
             if save {
@@ -56,7 +56,7 @@ import CryptoKit
             connection["report_directory"] = true
             connection["trusted"] = trusted["\(host.address):\(host.port)"] ?? ""
             let response = try Core.call(["op":"connect","connection":connection])
-            guard let handle = response["id"] as? UInt64 else { throw CoreFailure(message:"无法创建 SSH 会话") }
+            guard let handle = response["id"] as? UInt64 else { throw CoreFailure(message:L("无法创建 SSH 会话")) }
             let session = SessionModel(host:host,handle:handle); tabs.append(session); selected = session.id
         } catch { message = error.localizedDescription }
     }
@@ -79,7 +79,7 @@ import CryptoKit
                 }
             } catch {
                 if Task.isCancelled { return }
-                message = "终端更新失败：" + error.localizedDescription
+                message = L("终端更新失败：") + error.localizedDescription
                 return
             }
         }
@@ -104,14 +104,14 @@ import CryptoKit
                 if frame["needsTrust"] as? Bool == true && !tab.trustShown {
                     tab.trustShown = true
                     let fingerprint = frame["fingerprint"] as? String ?? ""
-                    let alert = NSAlert(); alert.messageText = "验证主机指纹"
-                    alert.informativeText = "\(tab.host.address):\(tab.host.port)\n\(fingerprint)\n请通过可信渠道核对。信任后将保存此指纹，后续变化会阻止连接。"
-                    alert.addButton(withTitle:"信任并继续"); alert.addButton(withTitle:"拒绝")
+                    let alert = NSAlert(); alert.messageText = L("验证主机指纹")
+                    alert.informativeText = L("{0}:{1}\n{2}\n请通过可信渠道核对。信任后将保存此指纹，后续变化会阻止连接。" ,tab.host.address,tab.host.port,fingerprint)
+                    alert.addButton(withTitle:L("信任并继续")); alert.addButton(withTitle:L("拒绝"))
                     let accepted = alert.runModal() == .alertFirstButtonReturn
                     if accepted {
                         var next = trusted; next["\(tab.host.address):\(tab.host.port)"] = fingerprint
                         do { try Vault.save(JSONEncoder().encode(next),account:"trust.v1"); trusted = next }
-                        catch { _ = try? Core.call(["op":"trust","id":tab.handle,"accept":false]); message = "指纹无法保存，已拒绝本次连接"; continue }
+                        catch { _ = try? Core.call(["op":"trust","id":tab.handle,"accept":false]); message = L("指纹无法保存，已拒绝本次连接"); continue }
                     }
                     _ = try Core.call(["op":"trust","id":tab.handle,"accept":accepted])
                 }
@@ -124,13 +124,14 @@ import CryptoKit
             ended = current["ended"] as? Bool == true
         }
         if !ended {
-            let alert = NSAlert(); alert.messageText = "关闭会话？"; alert.informativeText = "连接将断开，远端任务可能中断。"; alert.addButton(withTitle:"关闭");alert.addButton(withTitle:"取消")
+            let alert = NSAlert(); alert.messageText = L("关闭会话？"); alert.informativeText = L("连接将断开，远端任务可能中断。"); alert.addButton(withTitle:L("关闭"));alert.addButton(withTitle:L("取消"))
             if alert.runModal() != .alertFirstButtonReturn { return }
         }
         tab.disconnect(); tabs.removeAll { $0.id == tab.id }; if selected == tab.id { selected = tabs.last?.id }; focusSelected()
     }
 }
 struct ConnectSheet: View {
+    @Environment(\.locale) private var uiLocale
     @Environment(\.dismiss) var dismiss
     @State var host: Host
     var submit: (Host,Credential,Bool,Bool) -> Void
@@ -145,61 +146,62 @@ struct ConnectSheet: View {
     private func togglePasswordVisibility() {
         if passwordVisible { passwordVisible = false; return }
         let alert = NSAlert()
-        alert.messageText = "验证统一加密密码"
-        alert.informativeText = "输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。"
+        alert.messageText = L("验证统一加密密码")
+        alert.informativeText = L("输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。")
         let field = NSSecureTextField(frame:NSRect(x:0,y:0,width:300,height:24))
-        field.placeholderString = "统一加密密码"
+        field.placeholderString = L("统一加密密码")
         alert.accessoryView = field
-        alert.addButton(withTitle:"验证并显示"); alert.addButton(withTitle:"取消")
+        alert.addButton(withTitle:L("验证并显示")); alert.addButton(withTitle:L("取消"))
         alert.window.initialFirstResponder = field
         defer { field.stringValue = "" }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
             try Vault.store.verifyPassword(field.stringValue)
             error = ""; passwordVisible = true
-        } catch { self.error = "加密密码验证失败，SSH 密码保持隐藏" }
+        } catch { self.error = L("加密密码验证失败，SSH 密码保持隐藏") }
     }
     var body: some View {
+        let _ = uiLocale
         ScrollView { VStack(alignment:.leading,spacing:12) {
-            SheetHeading(title:"SSH 连接",subtitle:"主机与认证",symbol:"terminal")
-            FieldCaption("连接名称") { TextField("例如：生产服务器",text:$host.name) }
+            SheetHeading(title:L("SSH 连接"),subtitle:L("主机与认证"),symbol:"terminal")
+            FieldCaption(L("连接名称")) { TextField(L("例如：生产服务器"),text:$host.name) }
             HStack(spacing:14) {
-                FieldCaption("主机地址") { TextField("IP 或域名",text:$host.address) }
-                FieldCaption("端口") { TextField("22",value:$host.port,format:.number) }.frame(width:80)
+                FieldCaption(L("主机地址")) { TextField(L("IP 或域名"),text:$host.address) }
+                FieldCaption(L("端口")) { TextField("22",value:$host.port,format:.number) }.frame(width:80)
             }
             HStack(spacing:14) {
-                FieldCaption("用户名") { TextField("SSH 用户名",text:$host.user) }
-                FieldCaption("分组") { TextField("未分组",text:$host.group) }
+                FieldCaption(L("用户名")) { TextField(L("SSH 用户名"),text:$host.user) }
+                FieldCaption(L("分组")) { TextField(L("未分组"),text:Binding(get:{host.group == "未分组" ? "" : host.group},set:{host.group = $0.isEmpty ? "未分组" : $0})) }
             }
             Divider().overlay(Chrome.stroke).padding(.vertical,4)
-            Picker("认证方式",selection:$keyMode) { Text("密码").tag(false); Text("私钥").tag(true) }.pickerStyle(.segmented)
+            Picker(L("认证方式"),selection:$keyMode) { Text(L("密码")).tag(false); Text(L("私钥")).tag(true) }.pickerStyle(.segmented)
             if keyMode {
-                HStack { Text("私钥内容"); Spacer(); Button("导入私钥") {
+                HStack { Text(L("私钥内容")); Spacer(); Button(L("导入私钥")) {
                     let panel = NSOpenPanel(); panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
                     if panel.runModal() == .OK, let url = panel.url {
-                        do { let data = try Data(contentsOf:url); guard data.count <= 1024*1024, let text = String(data:data,encoding:.utf8) else { throw CoreFailure(message:"请选择小于 1 MiB 的文本私钥") }; pem = text }
-                        catch { self.error = "无法读取私钥文件" }
+                        do { let data = try Data(contentsOf:url); guard data.count <= 1024*1024, let text = String(data:data,encoding:.utf8) else { throw CoreFailure(message:L("请选择小于 1 MiB 的文本私钥")) }; pem = text }
+                        catch { self.error = L("无法读取私钥文件") }
                     }
                 }}
                 TextEditor(text:$pem).font(.system(.body,design:.monospaced)).frame(height:100)
-                SecureField("私钥口令（可留空）",text:$passphrase)
+                SecureField(L("私钥口令（可留空）"),text:$passphrase)
             } else {
-                FieldCaption("认证密码") {
+                FieldCaption(L("认证密码")) {
                     HStack {
-                        if passwordVisible { TextField("SSH 密码",text:$password) }
-                        else { SecureField("SSH 密码",text:$password) }
+                        if passwordVisible { TextField(L("SSH 密码"),text:$password) }
+                        else { SecureField(L("SSH 密码"),text:$password) }
                         Button(action:togglePasswordVisibility) {
                             Image(systemName:passwordVisible ? "eye.slash" : "eye")
-                        }.buttonStyle(.borderless).help(passwordVisible ? "隐藏密码" : "验证加密密码后显示")
-                            .accessibilityLabel(passwordVisible ? "隐藏 SSH 密码" : "显示 SSH 密码")
+                        }.buttonStyle(.borderless).help(passwordVisible ? L("隐藏密码") : L("验证加密密码后显示"))
+                            .accessibilityLabel(passwordVisible ? L("隐藏 SSH 密码") : L("显示 SSH 密码"))
                     }
                 }
             }
-            Toggle("保存主机",isOn:$save)
-            Toggle("在本机加密保存凭据",isOn:$remember).disabled(!save)
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
-            HStack { Button("取消") { dismiss() }.buttonStyle(AccentButton(primary:false)); Spacer(); Button("连接") {
-                guard !host.address.trimmingCharacters(in:.whitespaces).isEmpty, !host.user.isEmpty, (1...65535).contains(host.port), !keyMode || !pem.isEmpty else { error = "请输入主机、用户名、有效端口及认证资料"; return }
+            Toggle(L("保存主机"),isOn:$save)
+            Toggle(L("在本机加密保存凭据"),isOn:$remember).disabled(!save)
+            if !error.isEmpty { Text(Localization.message(error)).foregroundStyle(.red) }
+            HStack { Button(L("取消")) { dismiss() }.buttonStyle(AccentButton(primary:false)); Spacer(); Button(L("连接")) {
+                guard !host.address.trimmingCharacters(in:.whitespaces).isEmpty, !host.user.isEmpty, (1...65535).contains(host.port), !keyMode || !pem.isEmpty else { error = L("请输入主机、用户名、有效端口及认证资料"); return }
                 if host.name.isEmpty { host.name = host.address }
                 submit(host,Credential(password:keyMode ? "" : password,pem:keyMode ? pem : "",passphrase:keyMode ? passphrase : ""),save,remember && save)
                 password = "";pem = "";passphrase = "";dismiss()
@@ -212,42 +214,45 @@ struct ConnectSheet: View {
     }
 }
 struct SessionPanel: View {
+    @Environment(\.locale) private var uiLocale
     @ObservedObject var session: SessionModel
     var reconnect: () -> Void
     var body: some View {
+        let _ = uiLocale
         VStack(spacing:4) {
             HStack(spacing:8) {
                 Text("\(session.host.user)@\(session.host.address):\(session.host.port)")
                     .font(.system(.caption,design:.monospaced)).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 SessionStatusMark(session:session)
-                Text(session.status).font(.caption).textSelection(.enabled)
+                Text(Localization.message(session.status)).font(.caption).textSelection(.enabled)
                 if session.closed || session.snapshot["ended"] as? Bool == true {
-                    Button("重新连接",action:reconnect)
+                    Button(L("重新连接"),action:reconnect)
                 } else {
                     Menu {
-                        Button("断开") { session.disconnect() }
-                        Button("重新连接",action:reconnect)
-                    } label: { Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("会话操作")
+                        Button(L("断开")) { session.disconnect() }
+                        Button(L("重新连接"),action:reconnect)
+                    } label: { Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L("会话操作"))
                 }
             }.padding(.horizontal,14).padding(.vertical,8)
             TerminalView(acceptsFiles:session.status == "已连接" && !session.uploadBusy && !session.uploadSheet,filesDropped:{ session.acceptFiles($0) },frame:session.snapshot,focusRequest:session.focusRequest,input:{ session.send($0,key:$1,paste:$2) },resize:{ session.resize($0,$1) },scroll:{ _ = try? Core.call(["op":"scroll","id":session.handle,"lines":$0]) })
             if !session.uploadMessage.isEmpty {
                 HStack {
-                    Text(session.uploadMessage).font(.caption).lineLimit(2)
+                    Text(Localization.message(session.uploadMessage)).font(.caption).lineLimit(2)
                     if session.uploadBusy {
                         ProgressView(value:session.uploadProgress).frame(width:120)
-                        Button("取消上传") { session.cancelUpload() }
-                    } else { Button("关闭") { session.uploadMessage = "" } }
+                        Button(L("取消上传")) { session.cancelUpload() }
+                    } else { Button(L("关闭")) { session.uploadMessage = "" } }
                     Spacer()
                 }.padding(.horizontal,8)
             }
-            HStack { ForEach([("Esc","\u{1b}"),("Tab","\t"),("Ctrl-C","\u{3}"),("Ctrl-D","\u{4}")],id:\.0) { item in Button(item.0) { session.send(item.1) } }; Spacer();Text("⌘C 复制选中文本 · ⌘V 粘贴").font(.caption) }.padding(6)
+            HStack { ForEach([("Esc","\u{1b}"),("Tab","\t"),("Ctrl-C","\u{3}"),("Ctrl-D","\u{4}")],id:\.0) { item in Button(item.0) { session.send(item.1) } }; Spacer();Text(L("⌘C 复制选中文本 · ⌘V 粘贴")).font(.caption) }.padding(6)
         }
         .sheet(isPresented:$session.uploadSheet) { UploadSheet(session:session) }
     }
 }
 struct SyncSheet: View {
+    @Environment(\.locale) private var uiLocale
     @Environment(\.dismiss) var dismiss
     @ObservedObject var workspace: WorkspaceModel
     @State private var config = S3Settings()
@@ -261,7 +266,7 @@ struct SyncSheet: View {
     @State private var status = ""
     func run(test: Bool, rebuild: Bool = false) {
         guard !busy else { return }
-        if !test && (password.count < 6 || password != confirm) { status = "请输入至少 6 个字符的加密密码，并确认两次一致"; return }
+        if !test && (password.count < 6 || password != confirm) { status = L("请输入至少 6 个字符的加密密码，并确认两次一致"); return }
         testing = test; busy = true
         Task {
             do {
@@ -270,7 +275,7 @@ struct SyncSheet: View {
                 if !test, let data = try Vault.read("hosts.v1") {
                     workspace.hosts = try JSONDecoder().decode([Host].self,from:data)
                 }
-                status = test ? "连接成功；上传权限将在同步时验证。" : "加密同步完成，已启用启动和退出时自动同步。"
+                status = test ? L("连接成功；上传权限将在同步时验证。") : L("加密同步完成，已启用启动和退出时自动同步。")
 
             } catch {
                 status = error.localizedDescription
@@ -290,59 +295,62 @@ struct SyncSheet: View {
             .fixedSize()
     }
     var body: some View {
+        let _ = uiLocale
         VStack(spacing:0) {
         VStack(alignment:.leading,spacing:6) {
             HStack {
-                Label("加密同步",systemImage:"arrow.triangle.2.circlepath").font(.system(size:14,weight:.semibold))
+                Label(L("加密同步"),systemImage:"arrow.triangle.2.circlepath").font(.system(size:14,weight:.semibold))
                 Spacer()
-                Button("使用 Cloudflare R2") {
+                Button(L("使用 Cloudflare R2")) {
                     config.region = "auto"
-                    status = "R2 地址：https://<账户 ID>.r2.cloudflarestorage.com/<桶名>。使用仅限该私有桶的对象读写密钥。"
+                    status = L("R2 地址：https://<账户 ID>.r2.cloudflarestorage.com/<桶名>。使用仅限该私有桶的对象读写密钥。")
                 }.disabled(busy)
             }
-            Text("R2 / 七牛 / S3 · 使用包含 Bucket 的 HTTPS API 地址").font(.system(size:11)).foregroundStyle(Chrome.secondary)
-            SyncField("S3 服务地址") { TextField("包含 Bucket 的 HTTPS Endpoint",text:$config.endpoint) }
+            Text(L("R2 / 七牛 / S3 · 使用包含 Bucket 的 HTTPS API 地址")).font(.system(size:11)).foregroundStyle(Chrome.secondary)
+            SyncField(L("S3 服务地址")) { TextField(L("包含 Bucket 的 HTTPS Endpoint"),text:$config.endpoint) }
             HStack(spacing:10) {
-                SyncField("Region") {TextField("存储区域",text:$config.region)}
-                SyncField("目录前缀") {TextField("PocketSSH",text:$config.prefix)}
+                SyncField("Region") {TextField(L("存储区域"),text:$config.region)}
+                SyncField(L("目录前缀")) {TextField("PocketSSH",text:$config.prefix)}
             }
-            SyncField("Access Key") {TextField("访问密钥 ID",text:$config.accessKey)}
-            SyncField("Secret Key") {SecureField("访问密钥",text:$config.secretKey)}
-            DisclosureGroup("高级设置") { TextField("Bucket（无法识别地址时填写，路径式访问）",text:$config.bucket) }
+            SyncField("Access Key") {TextField(L("访问密钥 ID"),text:$config.accessKey)}
+            SyncField("Secret Key") {SecureField(L("访问密钥"),text:$config.secretKey)}
+            DisclosureGroup(L("高级设置")) { TextField(L("Bucket（无法识别地址时填写，路径式访问）"),text:$config.bucket) }
             if !status.isEmpty {
-                Text(status).font(.caption).foregroundStyle(Chrome.secondary).textSelection(.enabled)
+                Text(Localization.message(status)).font(.caption).foregroundStyle(Chrome.secondary).textSelection(.enabled)
                     .frame(maxWidth:.infinity,alignment:.leading)
             }
         }.textFieldStyle(.roundedBorder).padding(.horizontal,16).padding(.vertical,10).frame(maxWidth:.infinity,alignment:.leading).disabled(busy)
         Divider()
 
             HStack {
-                Button("关闭") { dismiss() }
+                Button(L("关闭")) { dismiss() }
                     .buttonStyle(.bordered).disabled(busy)
                 Spacer()
-                Button { run(test:true) } label: { actionLabel("测试连接",loading:busy && testing) }
+                Button { run(test:true) } label: { actionLabel(L("测试连接"),loading:busy && testing) }
                     .buttonStyle(.bordered).disabled(busy)
-                Button { run(test:false) } label: { actionLabel("立即同步",loading:busy && !testing) }
+                Button { run(test:false) } label: { actionLabel(L("立即同步"),loading:busy && !testing) }
                     .buttonStyle(.borderedProminent).tint(Chrome.mint).disabled(busy)
             }
             .padding(.horizontal,16).padding(.vertical,10)
         }.font(.system(size:12)).controlSize(.small).frame(maxWidth:.infinity).background(Chrome.panel,in:RoundedRectangle(cornerRadius:10))
         .interactiveDismissDisabled(busy)
-        .onAppear { do { if let data = try Vault.read("s3.v1") { config = try JSONDecoder().decode(S3Settings.self,from:data) } } catch { status = "无法读取本机加密配置" } }
-        .alert("服务器同步版本不匹配",isPresented:$showRebuild) {
-            Button("取消",role:.cancel) {}
-            Button("用本机资料重建",role:.destructive) {run(test:false,rebuild:true)}
-        } message: {Text("\(rebuildReason)\n\n目标：\(config.endpoint)\n目录：\(config.prefix)\n本机主机：\(workspace.hosts.count) 台\n将用当前本机资料及输入的密码覆盖云端加密资料。仅存在于云端的资料不会合并，当前云端文件会被替换；其他设备需要使用新版客户端和相同密码。")}
+        .onAppear { do { if let data = try Vault.read("s3.v1") { config = try JSONDecoder().decode(S3Settings.self,from:data) } } catch { status = L("无法读取本机加密配置") } }
+        .alert(L("服务器同步版本不匹配"),isPresented:$showRebuild) {
+            Button(L("取消"),role:.cancel) {}
+            Button(L("用本机资料重建"),role:.destructive) {run(test:false,rebuild:true)}
+        } message: {Text(L("{0}\n\n目标：{1}\n目录：{2}\n本机主机：{3} 台\n将用当前本机资料及输入的密码覆盖云端加密资料。仅存在于云端的资料不会合并，当前云端文件会被替换；其他设备需要使用新版客户端和相同密码。" ,rebuildReason,config.endpoint,config.prefix,workspace.hosts.count))}
         .onDisappear { config.secretKey = "" }
     }
 }
 private struct SyncField<Content:View>:View {
+    @Environment(\.locale) private var uiLocale
     let title:String
     @ViewBuilder let content:()->Content
     init(_ title:String,@ViewBuilder content:@escaping ()->Content) { self.title=title;self.content=content }
     var body:some View {
+        let _ = uiLocale
         HStack(spacing:8) {
-            Text(title).font(.system(size:11)).foregroundStyle(Chrome.secondary).frame(width:76,alignment:.leading)
+            Text(title).font(.system(size:11)).foregroundStyle(Chrome.secondary).frame(width:120,alignment:.leading)
             content().frame(maxWidth:.infinity)
         }.frame(minHeight:24)
     }
@@ -363,9 +371,9 @@ private struct SyncField<Content:View>:View {
             }
             catch {
                 quitProgress.close()
-                let alert = NSAlert(); alert.messageText = "退出同步失败"
-                alert.informativeText = error.localizedDescription + "\n本机资料已保留。"
-                alert.addButton(withTitle:"取消退出"); alert.addButton(withTitle:"仍然退出")
+                let alert = NSAlert(); alert.messageText = L("退出同步失败")
+                alert.informativeText = error.localizedDescription + L("\n本机资料已保留。")
+                alert.addButton(withTitle:L("取消退出")); alert.addButton(withTitle:L("仍然退出"))
                 quit = alert.runModal() == .alertSecondButtonReturn
             }
             quitProgress.close()
@@ -398,7 +406,7 @@ private struct SyncField<Content:View>:View {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @ObservedObject private var prefs = AppPreferences.shared
     var body: some Scene {
-        Window("PocketSSH",id:"workspace") { UnlockedWorkspace().preferredColorScheme(prefs.scheme).onAppear { prefs.apply() } }.defaultSize(width:1180,height:760)
-        Settings { PreferencesView(workspace:WorkspaceModel.shared) }
+        Window("PocketSSH",id:"workspace") { UnlockedWorkspace().environment(\.locale,prefs.locale).preferredColorScheme(prefs.scheme).onAppear { prefs.apply() } }.defaultSize(width:1180,height:760)
+        Settings { PreferencesView(workspace:WorkspaceModel.shared).environment(\.locale,prefs.locale) }
     }
 }

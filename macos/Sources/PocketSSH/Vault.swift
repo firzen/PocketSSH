@@ -22,7 +22,7 @@ final class LocalVault {
         let result = try Core.call(["op":encrypt ? "vault_encrypt" : "vault_decrypt",
                                    "password":password,"bytes":data.base64EncodedString()])
         guard let text = result["bytes"] as? String, let bytes = Data(base64Encoded:text) else {
-            throw CoreFailure(message:"本机加密结果无效")
+            throw CoreFailure(message:L("本机加密结果无效"))
         }
         return bytes
     }
@@ -41,19 +41,19 @@ final class LocalVault {
         let temporary = directory.appendingPathComponent(".write-" + UUID().uuidString)
         guard FileManager.default.createFile(atPath:temporary.path,contents:nil,
                                              attributes:[.posixPermissions:0o600]) else {
-            throw CoreFailure(message:"无法创建本机加密文件")
+            throw CoreFailure(message:L("无法创建本机加密文件"))
         }
         defer { try? FileManager.default.removeItem(at:temporary) }
         let handle = try FileHandle(forWritingTo:temporary)
         do { try handle.write(contentsOf:data); try handle.synchronize(); try handle.close() }
         catch { try? handle.close(); throw error }
         guard rename(temporary.path,destination.path) == 0 else {
-            throw CoreFailure(message:"无法保存本机加密文件，原资料保持不变")
+            throw CoreFailure(message:L("无法保存本机加密文件，原资料保持不变"))
         }
     }
     func autoUnlock() throws {
         guard let saved = String(data:try Data(contentsOf:unlockFile),encoding:.utf8), !saved.isEmpty else {
-            throw CoreFailure(message:"自动解锁文件无效，请手动输入统一加密密码")
+            throw CoreFailure(message:L("自动解锁文件无效，请手动输入统一加密密码"))
         }
         try unlock(password:saved,remember:true)
     }
@@ -61,7 +61,7 @@ final class LocalVault {
         let bytes = try Data(contentsOf:file)
         let clear = try crypt(bytes,password:password,encrypt:false)
         let contents = try JSONDecoder().decode(Contents.self,from:clear)
-        guard contents.version == 1 else { throw CoreFailure(message:"不支持的本机资料版本，禁止覆盖") }
+        guard contents.version == 1 else { throw CoreFailure(message:L("不支持的本机资料版本，禁止覆盖")) }
         try validate(contents.entries)
         try prepareDirectory()
         try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
@@ -72,24 +72,24 @@ final class LocalVault {
         entries = contents.entries; diskImage = bytes
     }
     func verifyPassword(_ candidate: String) throws {
-        guard password != nil else { throw CoreFailure(message:"请先解锁本机资料") }
+        guard password != nil else { throw CoreFailure(message:L("请先解锁本机资料")) }
         let clear = try crypt(Data(contentsOf:file),password:candidate,encrypt:false)
         let contents = try JSONDecoder().decode(Contents.self,from:clear)
-        guard contents.version == 1 else { throw CoreFailure(message:"不支持的本机资料版本") }
+        guard contents.version == 1 else { throw CoreFailure(message:L("不支持的本机资料版本")) }
         try validate(contents.entries)
     }
     func setRemembered(_ enabled: Bool) throws {
-        guard let password else { throw CoreFailure(message:"请先解锁本机资料") }
+        guard let password else { throw CoreFailure(message:L("请先解锁本机资料")) }
         if enabled { try writePrivate(Data(password.utf8),to:unlockFile) }
         else if remembersPassword { try FileManager.default.removeItem(at:unlockFile) }
     }
     func read(_ account: String) throws -> Data? {
-        guard let entries else { throw CoreFailure(message:"请先解锁本机资料") }
+        guard let entries else { throw CoreFailure(message:L("请先解锁本机资料")) }
         return entries[account]
     }
     func save(_ data: Data, account: String) throws { try commit([account:data]) }
     func initialize(password: String, remember: Bool, initial: [String:Data]) throws {
-        guard !exists, entries == nil else { throw CoreFailure(message:"已有本机资料，请解锁后使用") }
+        guard !exists, entries == nil else { throw CoreFailure(message:L("已有本机资料，请解锁后使用")) }
         try validate(initial)
         let bytes = try crypt(JSONEncoder().encode(Contents(entries:initial)),password:password,encrypt:true)
         try writePrivate(bytes,to:file)
@@ -98,11 +98,11 @@ final class LocalVault {
     }
     func commit(_ updates: [String:Data], password newPassword: String? = nil, remember: Bool? = nil) throws {
         guard var next = entries, let currentPassword = password, let diskImage else {
-            throw CoreFailure(message:"本机资料尚未解锁，禁止覆盖已有资料")
+            throw CoreFailure(message:L("本机资料尚未解锁，禁止覆盖已有资料"))
         }
         // Prevent a second window/process from silently overwriting a newer workspace.
         guard try Data(contentsOf:file) == diskImage else {
-            throw CoreFailure(message:"本机资料已被其他实例修改，请重新启动后解锁")
+            throw CoreFailure(message:L("本机资料已被其他实例修改，请重新启动后解锁"))
         }
         for (account,data) in updates { next[account] = data }
         try validate(next)
@@ -143,8 +143,8 @@ enum Vault {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary,&result)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw CoreFailure(message:"旧钥匙串资料读取失败，未迁移或覆盖原资料") }
-        guard let data = result as? Data else { throw CoreFailure(message:"旧钥匙串资料格式无效") }
+        guard status == errSecSuccess else { throw CoreFailure(message:L("旧钥匙串资料读取失败，未迁移或覆盖原资料")) }
+        guard let data = result as? Data else { throw CoreFailure(message:L("旧钥匙串资料格式无效")) }
         return data
     }
 }

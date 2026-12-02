@@ -5,7 +5,7 @@ extension SessionModel {
     func acceptFiles(_ files: [URL]) -> Bool {
         guard status == "已连接", !uploadBusy, !uploadSheet, !files.isEmpty else { return false }
         guard files.allSatisfy({ (try? $0.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])).map { $0.isRegularFile == true && $0.isSymbolicLink != true } == true }) else {
-            uploadMessage = "仅支持普通文件，请勿拖入文件夹或符号链接。"; return false
+            uploadMessage = L("仅支持普通文件，请勿拖入文件夹或符号链接。"); return false
         }
         uploadDirectory = (try? Core.call(["op":"current_directory","id":handle]))?["directory"] as? String ?? ""
         uploadFiles = files; uploadSheet = true; return true
@@ -17,7 +17,7 @@ extension SessionModel {
     func startUpload(directory: String, window: NSWindow?) {
         let files = uploadFiles
         uploadDirectory = directory; uploadSheet = false; uploadBusy = true; uploadCancelled = false
-        uploadProgress = 0; uploadMessage = "正在检查远程目录…"
+        uploadProgress = 0; uploadMessage = L("正在检查远程目录…")
         Task {
             var completed = 0; var skipped = 0; var failed = 0
             var batchChoice: Int?
@@ -41,17 +41,17 @@ extension SessionModel {
                     let check = try await Task.detached {
                         try Core.call(["op":"upload_check","id":handle,"directory":requested,"name":file.lastPathComponent])
                     }.value
-                    guard let resolved = check["directory"] as? String else { throw CoreFailure(message:"远程目录无效") }
+                    guard let resolved = check["directory"] as? String else { throw CoreFailure(message:L("远程目录无效")) }
                     uploadDirectory = resolved
                     var overwrite = false
                     if check["exists"] as? Bool == true {
                         var choice = batchChoice
                         if choice == nil {
                             let alert = NSAlert()
-                            alert.messageText = "远程文件已存在"
+                            alert.messageText = L("远程文件已存在")
                             alert.informativeText = "\(resolved)/\(file.lastPathComponent)"
-                            alert.addButton(withTitle:"跳过"); alert.addButton(withTitle:"覆盖"); alert.addButton(withTitle:"取消上传")
-                            alert.showsSuppressionButton = true; alert.suppressionButton?.title = "应用到本批所有同名文件"
+                            alert.addButton(withTitle:L("跳过")); alert.addButton(withTitle:L("覆盖")); alert.addButton(withTitle:L("取消上传"))
+                            alert.showsSuppressionButton = true; alert.suppressionButton?.title = L("应用到本批所有同名文件")
                             let response: NSApplication.ModalResponse
                             if let window {
                                 response = await withCheckedContinuation { continuation in
@@ -66,7 +66,7 @@ extension SessionModel {
                         overwrite = true
                     }
                     if uploadCancelled || closed { break }
-                    uploadMessage = "上传 \(file.lastPathComponent)（\(completed + skipped + failed + 1)/\(files.count)）"
+                    uploadMessage = L("上传 {0}（{1}/{2}）" ,file.lastPathComponent,completed + skipped + failed + 1,files.count)
                     let replace = overwrite
                     _ = try await Task.detached {
                         try Core.call(["op":"upload_file","id":handle,"local":file.path,"directory":resolved,"overwrite":replace])
@@ -77,23 +77,25 @@ extension SessionModel {
                     failed += 1
                     uploadMessage = "\(file.lastPathComponent)：\(error.localizedDescription)"
                     // Keep the failure visible and avoid repeating a server/permission error for every file.
-                    uploadMessage += "；已完成 \(completed)，跳过 \(skipped)，失败 \(failed)，剩余未上传。"
+                    uploadMessage += L("；已完成 {0}，跳过 {1}，失败 {2}，剩余未上传。" ,completed,skipped,failed)
                     return
                 }
             }
             uploadProgress = 1
-            uploadMessage = "\(uploadCancelled || closed ? "上传已停止" : "上传完成")：成功 \(completed)，跳过 \(skipped)，未上传 \(files.count - completed - skipped)。"
+            uploadMessage = L("{0}：成功 {1}，跳过 {2}，未上传 {3}。" ,uploadCancelled || closed ? L("上传已停止") : L("上传完成"),completed,skipped,files.count - completed - skipped)
         }
     }
 }
 
 struct UploadSheet: View {
+    @Environment(\.locale) private var uiLocale
     @ObservedObject var session: SessionModel
     @Environment(\.dismiss) private var dismiss
     @State private var directory = ""
     var body: some View {
+        let _ = uiLocale
         VStack(alignment:.leading,spacing:16) {
-            SheetHeading(title:"上传文件",subtitle:"\(session.host.user)@\(session.host.address)",symbol:"arrow.up.doc")
+            SheetHeading(title:L("上传文件"),subtitle:"\(session.host.user)@\(session.host.address)",symbol:"arrow.up.doc")
             ScrollView {
                 VStack(alignment:.leading,spacing:6) {
                     ForEach(Array(session.uploadFiles.enumerated()),id:\.offset) { _,file in
@@ -101,12 +103,12 @@ struct UploadSheet: View {
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }.padding(12).frame(maxHeight:160).background(Chrome.panel,in:RoundedRectangle(cornerRadius:8))
-            FieldCaption("远端目录") { TextField("输入目标路径",text:$directory) }
-            Text("默认使用拖入文件时的会话目录，可手动修改。同名文件会询问覆盖或跳过。支持普通文件，不支持文件夹。").font(.caption).foregroundStyle(.secondary)
+            FieldCaption(L("远端目录")) { TextField(L("输入目标路径"),text:$directory) }
+            Text(L("默认使用拖入文件时的会话目录，可手动修改。同名文件会询问覆盖或跳过。支持普通文件，不支持文件夹。")).font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("上传") { session.startUpload(directory:directory,window:NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow) }
+                Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L("上传")) { session.startUpload(directory:directory,window:NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(session.status != "已连接" || directory.isEmpty)
             }

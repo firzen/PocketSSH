@@ -17,7 +17,7 @@ import Combine
 
     func perform(config:S3Settings,password:String,remember:Bool,
                  test:Bool = false,rebuild:Bool = false) async throws {
-        guard !busy else { throw CoreFailure(message:"同步正在进行，请稍后重试") }
+        guard !busy else { throw CoreFailure(message:L("同步正在进行，请稍后重试")) }
         busy = true
         defer { busy = false }
         let hosts = try vault.read("hosts.v1").map { try JSONDecoder().decode([Host].self,from:$0) } ?? []
@@ -33,50 +33,50 @@ import Combine
         }
         let result = try await transport(request)
         if test { try vault.save(configData,account:"s3.v1"); return }
-        guard let raw = result["hosts"] as? [[String:Any]] else { throw CoreFailure(message:"同步结果缺少主机资料") }
+        guard let raw = result["hosts"] as? [[String:Any]] else { throw CoreFailure(message:L("同步结果缺少主机资料")) }
         let merged = try JSONDecoder().decode([Host].self,from:JSONSerialization.data(withJSONObject:raw))
         try vault.commit(["hosts.v1":try JSONEncoder().encode(merged),"s3.v1":configData,
                                "autosync.v1":configData,"sync-provider.v1":Data("s3".utf8),"sync-baseline.v1":try JSONEncoder().encode(merged)],password:password,remember:remember)
-        status = "同步完成"
+        status = L("同步完成")
         revision += 1
         successNotice()
     }
     func performOneDrive(password:String,remember:Bool,test:Bool = false,rebuild:Bool = false,automatic:Bool = false) async throws {
-        guard !busy else {throw CoreFailure(message:"同步正在进行，请稍后重试")}
+        guard !busy else {throw CoreFailure(message:L("同步正在进行，请稍后重试"))}
         busy=true
         defer {busy=false}
         guard let data=try vault.read("onedrive-auth.v1"),
               var auth=try JSONSerialization.jsonObject(with:data) as? [String:Any],
               let refresh=auth["refresh_token"] as? String,
-              let target=auth["target"] as? String else {throw CoreFailure(message:"请先登录 OneDrive")}
+              let target=auth["target"] as? String else {throw CoreFailure(message:L("请先登录 OneDrive"))}
         var saved:[String:Any] = [:]
         if let data=try vault.read("onedrive-auto.v1") {saved=(try JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]}
-        if automatic && saved["target"] as? String != target {throw CoreFailure(message:"OneDrive 账号已变化，请先手动同步")}
+        if automatic && saved["target"] as? String != target {throw CoreFailure(message:L("OneDrive 账号已变化，请先手动同步"))}
         if (auth["expires_at"] as? NSNumber)?.doubleValue ?? 0 < Date().timeIntervalSince1970+120 {
             let refreshed=try await transport(["op":"onedrive_auth_refresh","refresh_token":refresh])
             for (key,value) in refreshed {auth[key]=value}
             // Persist rotated refresh token before further network activity.
             try vault.save(JSONSerialization.data(withJSONObject:auth),account:"onedrive-auth.v1")
         }
-        guard let access=auth["access_token"] as? String else {throw CoreFailure(message:"请重新登录 OneDrive")}
+        guard let access=auth["access_token"] as? String else {throw CoreFailure(message:L("请重新登录 OneDrive"))}
         let hosts=try vault.read("hosts.v1").map {try JSONDecoder().decode([Host].self,from:$0)} ?? []
         var request:[String:Any] = ["op":test ? "onedrive_test" : (rebuild ? "onedrive_rebuild" : "onedrive_sync"),
                                    "access_token":access,"target":target,"hosts":hosts.map(\.json),"password":password,"confirmed":rebuild]
         if !rebuild && saved["target"] as? String == target {request["baseline"]=saved["baseline"]}
         let result=try await transport(request)
         if test {return}
-        guard let raw=result["hosts"] as? [[String:Any]] else {throw CoreFailure(message:"同步结果缺少主机资料")}
+        guard let raw=result["hosts"] as? [[String:Any]] else {throw CoreFailure(message:L("同步结果缺少主机资料"))}
         let merged=try JSONDecoder().decode([Host].self,from:JSONSerialization.data(withJSONObject:raw))
         try vault.commit(["hosts.v1":try JSONEncoder().encode(merged),"sync-provider.v1":Data("onedrive".utf8),
                           "onedrive-auto.v1":try JSONSerialization.data(withJSONObject:["target":target,"baseline":raw])],password:password,remember:remember)
-        status="同步完成";revision += 1;successNotice()
+        status=L("同步完成");revision += 1;successNotice()
     }
     func startIfNeeded() {
         guard !started else { return }
         started = true
         Task {
             do { try await automatic(reason:"启动") }
-            catch { status = "启动同步失败：" + error.localizedDescription }
+            catch { status = L("启动同步失败：") + error.localizedDescription }
         }
     }
     func automatic(reason:String) async throws {
@@ -85,18 +85,18 @@ import Combine
         if selectedProvider=="none" {return}
         if selectedProvider=="onedrive" {
             guard let password=vault.password else {return}
-            status=reason + "同步中…"
-            do {try await performOneDrive(password:password,remember:vault.remembersPassword,automatic:true);status=reason + "同步完成"}
-            catch {status=reason + "同步失败：" + error.localizedDescription;throw error}
+            status=L("{0}同步中…",L(reason))
+            do {try await performOneDrive(password:password,remember:vault.remembersPassword,automatic:true);status=L("{0}同步完成",L(reason))}
+            catch {status=L("{0}同步失败：{1}",L(reason),error.localizedDescription);throw error}
             return
         }
         guard let data = try vault.read("autosync.v1"), let password = vault.password else { return }
         let config = try JSONDecoder().decode(S3Settings.self,from:data)
-        status = reason + "同步中…"
+        status = L("{0}同步中…",L(reason))
         do {
             try await perform(config:config,password:password,remember:vault.remembersPassword)
-            status = reason + "同步完成"
-        } catch { status = reason + "同步失败：" + error.localizedDescription; throw error }
+            status = L("{0}同步完成",L(reason))
+        } catch { status = L("{0}同步失败：{1}",L(reason),error.localizedDescription); throw error }
     }
     var canSyncOnExit: Bool { vault.password != nil }
 }

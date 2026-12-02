@@ -6,7 +6,7 @@ import AppKit
     func show() {
         guard panel == nil else { return }
         let window = NSPanel(contentRect:NSRect(x:0,y:0,width:440,height:200),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
-        window.title="正在退出 PocketSSH"
+        window.title=L("正在退出 PocketSSH")
         window.titlebarAppearsTransparent=true
         window.isReleasedWhenClosed=false
         window.level = .floating
@@ -21,13 +21,15 @@ import AppKit
     func close() {panel?.close();panel=nil}
 }
 private struct QuitSyncProgressView:View {
+    @Environment(\.locale) private var uiLocale
     @ObservedObject private var sync=AutoSync.shared
     var body:some View {
+        let _ = uiLocale
         VStack(spacing:16) {
             ProgressView().controlSize(.large)
-            Text("正在同步，即将退出").font(.system(size:20,weight:.semibold))
-            Text("同步完成后将自动退出，请稍候。").font(.system(size:13)).foregroundStyle(.secondary)
-            Text(sync.busy ? "正在保存云端资料…" : "正在准备退出…").font(.caption).foregroundStyle(.secondary)
+            Text(L("正在同步，即将退出")).font(.system(size:20,weight:.semibold))
+            Text(L("同步完成后将自动退出，请稍候。")).font(.system(size:13)).foregroundStyle(.secondary)
+            Text(sync.busy ? L("正在保存云端资料…") : L("正在准备退出…")).font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(20)
     }
 }

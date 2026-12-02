@@ -16,7 +16,7 @@ private final class SuccessPanel: NSPanel {
         notice.isOpaque = false; notice.backgroundColor = .clear
         notice.hasShadow = true; notice.level = .modalPanel; notice.ignoresMouseEvents = true
         notice.contentView = NSHostingView(rootView:
-            Label("同步成功",systemImage:"checkmark.circle.fill")
+            Label(L("同步成功"),systemImage:"checkmark.circle.fill")
                 .font(.system(size:15,weight:.medium)).foregroundStyle(.white)
                 .padding(16).frame(width:190,height:56)
                 .background(Color(red:0.12,green:0.30,blue:0.25),in:RoundedRectangle(cornerRadius:12)))
