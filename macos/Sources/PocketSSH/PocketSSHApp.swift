@@ -14,6 +14,8 @@ import CryptoKit
     @Published var uploadProgress = 0.0
     var uploadDirectory = ""
     var uploadCancelled = false
+    var zmodemPrompt: UInt64 = 0
+    @Published var zmodemDismissed: UInt64 = 0
     var revision: UInt64 = 0
     var trustShown = false
     var closed = false
@@ -34,6 +36,7 @@ import CryptoKit
     var trusted: [String:String] = [:]
     var loaded = false
     var storageReady = true
+    var zmodemPicker = false
     func load() {
         guard !loaded else { return }; loaded = true
         do {
@@ -117,6 +120,7 @@ import CryptoKit
                 }
             } catch { tab.status = error.localizedDescription }
         }
+        for tab in tabs where !tab.closed { offerZmodem(tab) }
     }
     func close(_ tab: SessionModel) {
         var ended = tab.closed || tab.snapshot["ended"] as? Bool == true
@@ -235,7 +239,8 @@ struct SessionPanel: View {
                     } label: { Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L("会话操作"))
                 }
             }.padding(.horizontal,14).padding(.vertical,8)
-            TerminalView(acceptsFiles:session.status == "已连接" && !session.uploadBusy && !session.uploadSheet,filesDropped:{ session.acceptFiles($0) },frame:session.snapshot,focusRequest:session.focusRequest,input:{ session.send($0,key:$1,paste:$2) },resize:{ session.resize($0,$1) },scroll:{ _ = try? Core.call(["op":"scroll","id":session.handle,"lines":$0]) })
+            TerminalView(acceptsFiles:session.status == "已连接" && !session.uploadBusy && !session.uploadSheet && !session.zmodemActive,filesDropped:{ session.acceptFiles($0) },frame:session.snapshot,focusRequest:session.focusRequest,input:{ session.send($0,key:$1,paste:$2) },resize:{ session.resize($0,$1) },scroll:{ _ = try? Core.call(["op":"scroll","id":session.handle,"lines":$0]) })
+            ZmodemStatus(session:session)
             if !session.uploadMessage.isEmpty {
                 HStack {
                     Text(Localization.message(session.uploadMessage)).font(.caption).lineLimit(2)

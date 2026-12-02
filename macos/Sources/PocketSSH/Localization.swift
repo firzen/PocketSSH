@@ -34,6 +34,9 @@ enum Localization {
         return result
     }
     static func message(_ source: String, languages: [String] = Localization.preferredLanguages) -> String {
+        if source.hasPrefix("ZMODEM：") {
+            return (usesChinese(languages) ? "ZMODEM：" : "ZMODEM: ") + message(String(source.dropFirst(7)),languages:languages)
+        }
         let retry = "（已重试一次）"
         if source.hasSuffix(retry) {
             return message(String(source.dropLast(retry.count)),languages:languages) + (usesChinese(languages) ? retry : " (retried once)")

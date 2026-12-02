@@ -14,7 +14,8 @@ cargo build --release --target aarch64-linux-android
 mkdir -p android/app/src/main/jniLibs/arm64-v8a
 cp target/aarch64-linux-android/release/libpocketssh_core.so android/app/src/main/jniLibs/arm64-v8a/
 cd android
-./gradlew assembleDebug "$@"
+# Recreate the APK to avoid unused ZIP space left by incremental native-library updates.
+./gradlew :app:clean :app:assembleDebug "$@"
 
 cp ../build/app/outputs/apk/debug/app-debug.apk ../build/PocketSSH-android-arm64-debug.apk
 printf 'APK: %s/build/PocketSSH-android-arm64-debug.apk\n' "$(cd .. && pwd)"

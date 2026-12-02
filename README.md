@@ -47,6 +47,21 @@ Drop one or more regular files from Finder onto a connected terminal to upload t
 - Resolve duplicate names before uploading, then monitor progress or cancel.
 - Folders are not supported. Replacing an existing file requires server support for atomic replacement.
 
+## ZMODEM transfers on macOS and Android
+
+Run `rz` in the remote shell to choose local files for upload, or `sz file1 file2` to download into a chosen local folder. The remote host needs lrzsz; PocketSSH handles ZMODEM internally without a local helper. Transfers use the active terminal channel, including nested SSH sessions.
+
+- Supports multiple regular files, binary content, UTF-8 file names, progress, and cancellation. Each file must be smaller than 4 GiB.
+- Downloads preserve existing files by adding a numeric suffix. Incomplete downloads are removed on cancellation or disconnection. Remote upload collisions follow the remote `rz` options.
+- Android uses the system document picker and private cache files, then exports completed downloads to the selected folder. Saving failures offer another destination.
+- Cancel through the transfer UI or Ctrl-C. Terminal input resumes after the transfer. Resume and directory transfers are not supported.
+
+Protocol and SSH integration checks (requires lrzsz on `PATH`):
+
+```sh
+cargo test -p pocketssh-core zmodem -- --include-ignored
+```
+
 ## Sync with your own cloud storage
 
 Connection data is stored locally first. To use it across devices, choose **S3 / R2** or **OneDrive** in sync settings. Use the same cloud destination and encryption password on each device.

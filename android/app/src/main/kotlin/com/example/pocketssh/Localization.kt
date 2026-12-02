@@ -21,6 +21,7 @@ internal object Localization {
             arguments.getOrNull(match.groupValues[1].toInt())?.toString() ?: match.value
         }
     fun message(source: String, locale: Locale = preferredLocale): String {
+        if (source.startsWith("ZMODEM：")) return (if (usesChinese(locale)) "ZMODEM：" else "ZMODEM: ") + message(source.removePrefix("ZMODEM："), locale)
         val retry = "（已重试一次）"
         if (source.endsWith(retry)) return message(source.removeSuffix(retry), locale) +
             if (usesChinese(locale)) retry else " (retried once)"

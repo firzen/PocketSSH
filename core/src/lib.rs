@@ -6,6 +6,7 @@ mod single;
 mod ssh;
 mod storage;
 mod sync;
+mod zmodem;
 use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
 use zeroize::Zeroizing;
@@ -66,6 +67,7 @@ fn dispatch(request: &str) -> Result<Value, String> {
             Ok(json!({"generation":generation,"changed":generation != after}))
         }
         "current_directory" => ssh::current_directory(id),
+        "zmodem" => ssh::zmodem(id, &value),
         "upload_check" => ssh::upload_check(id, text("directory"), text("name")),
         "upload_file" => ssh::upload_file(id, text("local"), text("directory"), value["overwrite"].as_bool().unwrap_or(false)),
         "transfer_status" => ssh::transfer_status(id, value["cancel"].as_bool().unwrap_or(false)),

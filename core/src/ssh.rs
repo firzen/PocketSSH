@@ -46,6 +46,7 @@ struct State {
     trust: Option<oneshot::Sender<bool>>,
     revision: u64,
     ended: bool,
+    zmodem: Value,
 }
 #[derive(Default)]
 struct Replies(Vec<u8>, Option<String>);
@@ -113,6 +114,7 @@ impl vt100::Callbacks for Replies {
 #[derive(Default)]
 struct Transfer { busy: bool, cancelled: bool, sent: u64, total: u64 }
 enum Command {
+    Zmodem(Value),
     Sftp(oneshot::Sender<Result<russh::Channel<client::Msg>, String>>),
     Input(Vec<u8>),
     Resize(u16, u16),
@@ -451,6 +453,7 @@ pub fn start(mut config: Connect) -> Result<Value, String> {
         trust: None,
         revision: 1,
         ended: false,
+        zmodem: json!({"phase":"idle"}),
     }));
     let (tx, mut rx) = mpsc::channel(128);
     let worker = state.clone();
@@ -477,30 +480,58 @@ pub fn start(mut config: Connect) -> Result<Value, String> {
    // Install an in-memory prompt hook, preserving existing Bash/Zsh hooks.
    if config.report_directory { install_directory_reporting(&mut channel,&worker).await?; }
    status(&worker,"已连接");
+   let mut zmodem = crate::zmodem::Engine::default();
+   let mut clock = tokio::time::interval(Duration::from_millis(25));
+   clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
    loop{tokio::select!{
+    _=clock.tick(), if zmodem.needs_tick()=>{},
     command=rx.recv()=>match command{
+      Some(Command::Zmodem(value))=>{
+       if value["serial"]!=zmodem.status()["serial"] {continue;}
+       let output=if value["action"]=="cancel" {zmodem.cancel("ZMODEM 传输已取消")} else {
+        let files=value["files"].as_array().map(|a| a.iter().filter_map(|v|v.as_str().map(std::path::PathBuf::from)).collect()).unwrap_or_default();
+        match zmodem.choose(value["serial"].as_u64().unwrap_or(0),files,std::path::PathBuf::from(value["directory"].as_str().unwrap_or(""))) {
+         Ok(())=>crate::zmodem::Output::default(), Err(e)=>zmodem.cancel(&e)
+        }
+       };
+       if !output.wire.is_empty(){channel.data(&output.wire[..]).await.map_err(|_|"ZMODEM 发送失败")?;}
+      },
       Some(Command::Sftp(reply))=>{
        let result=connection.channel_open_session().await.map_err(|_|"无法创建 SFTP 通道".to_string());
        let _=reply.send(result);
       },
-      Some(Command::Input(data))=>channel.data(&data[..]).await.map_err(|_|"发送失败")?,
+      Some(Command::Input(data))=>{
+       if zmodem.busy() {
+        if data==b"\x03" {let output=zmodem.cancel("ZMODEM 传输已取消");channel.data(&output.wire[..]).await.map_err(|_|"发送失败")?;}
+       } else {channel.data(&data[..]).await.map_err(|_|"发送失败")?;}
+      },
       Some(Command::Resize(rows,cols))=>{channel.window_change(cols as u32,rows as u32,0,0).await.map_err(|_|"调整终端失败")?;let mut s=worker.lock().unwrap();s.parser.screen_mut().set_size(rows,cols);s.revision+=1;crate::changes::notify();},
       None=>break,
     },
     message=channel.wait()=>match message{
      Some(ChannelMsg::Data{data})|Some(ChannelMsg::ExtendedData{data,..})=>{
-      let reply={let mut s=worker.lock().unwrap();s.parser.process(&data);s.revision+=1;crate::changes::notify();std::mem::take(&mut s.parser.callbacks_mut().0)};
+      let output=zmodem.feed(&data);
+      if !output.wire.is_empty(){channel.data(&output.wire[..]).await.map_err(|_|"ZMODEM 发送失败")?;}
+      let reply={let mut s=worker.lock().unwrap();s.parser.process(&output.terminal);s.revision+=1;crate::changes::notify();std::mem::take(&mut s.parser.callbacks_mut().0)};
       if !reply.is_empty(){channel.data(&reply[..]).await.map_err(|_|"终端响应失败")?;}
      },
      Some(ChannelMsg::ExitStatus{..})|Some(ChannelMsg::Close)|Some(ChannelMsg::Eof)|None=>break,
      _=>{}
     }
-   }}
+   }
+    let output=zmodem.tick();
+    if !output.wire.is_empty(){channel.data(&output.wire[..]).await.map_err(|_|"ZMODEM 发送失败")?;}
+    let reply={let mut s=worker.lock().unwrap();let update=zmodem.status();if update!=s.zmodem || !output.terminal.is_empty(){s.zmodem=update;s.parser.process(&output.terminal);s.revision+=1;crate::changes::notify();}std::mem::take(&mut s.parser.callbacks_mut().0)};
+    if !reply.is_empty() && !zmodem.busy(){channel.data(&reply[..]).await.map_err(|_|"终端响应失败")?;}
+   }
+   zmodem.disconnected();
+   worker.lock().unwrap().zmodem=zmodem.status();
    let _=connection.disconnect(russh::Disconnect::ByApplication,"", "").await;
    Ok::<(),String>(())
   }.await;
   worker_transfer.lock().unwrap().cancelled=true;
   let mut s=worker.lock().unwrap();
+  if matches!(s.zmodem["phase"].as_str(),Some("choose"|"active"|"cancelling")) {s.zmodem["phase"]=json!("error");s.zmodem["message"]=json!("连接已断开，ZMODEM 传输已停止");}
   // Keep the specific changed-key warning rather than masking it with handshake failure.
   if !s.status.contains("指纹已变化") && !s.status.starts_with("指纹确认超时") && !s.status.starts_with("已拒绝主机指纹"){s.status=run.err().unwrap_or_else(||"已断开".into());}
   s.trust=None;s.ended=true;s.revision+=1;crate::changes::notify();
@@ -580,7 +611,7 @@ pub fn frame(id: u64, revision: u64) -> Result<Value, String> {
             }
         }
     }
-    let mut result = json!({"revision":s.revision,"ended":s.ended,"status":s.status,"fingerprint":s.fingerprint,"needsTrust":s.trust.is_some(),"rows":rows,"cols":cols,"cursor":screen.cursor_position(),"hideCursor":screen.hide_cursor(),"text":screen.contents(),"applicationCursor":screen.application_cursor(),"bracketedPaste":screen.bracketed_paste()});
+    let mut result = json!({"zmodem":s.zmodem,"revision":s.revision,"ended":s.ended,"status":s.status,"fingerprint":s.fingerprint,"needsTrust":s.trust.is_some(),"rows":rows,"cols":cols,"cursor":screen.cursor_position(),"hideCursor":screen.hide_cursor(),"text":screen.contents(),"applicationCursor":screen.application_cursor(),"bracketedPaste":screen.bracketed_paste()});
     // JSON construction must not block input or incoming SSH packets on the state lock.
     drop(s);
     result["cells"] = serde_json::to_value(cells).map_err(|_| "终端快照编码失败")?;
@@ -596,6 +627,16 @@ pub fn trust(id: u64, accept: bool) -> Result<Value, String> {
     }
     s.revision += 1;
     crate::changes::notify();
+    Ok(json!({}))
+}
+pub fn zmodem(id: u64, value: &Value) -> Result<Value, String> {
+    let all = sessions().lock().unwrap();
+    let session = all.get(&id).ok_or("会话不存在")?;
+    let state = session.state.lock().unwrap();
+    if state.ended { return Err("会话已断开".into()); }
+    if state.zmodem["serial"] != value["serial"] { return Err("ZMODEM 请求已失效".into()); }
+    if !matches!(value["action"].as_str(), Some("cancel" | "start")) { return Err("ZMODEM 操作无效".into()); }
+    session.input.try_send(Command::Zmodem(value.clone())).map_err(|_| "输入队列已满，请稍后重试")?;
     Ok(json!({}))
 }
 pub fn send(id: u64, text: &str, key: bool, paste: bool) -> Result<Value, String> {
@@ -1173,6 +1214,10 @@ pub fn upload_file(
 #[cfg(all(test, target_os = "macos"))]
 #[path = "upload_tests.rs"]
 mod upload_tests;
+
+#[cfg(test)]
+#[path = "zmodem_ssh_tests.rs"]
+mod zmodem_ssh_tests;
 
 #[cfg(test)]
 mod cwd_tests {

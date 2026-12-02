@@ -26,6 +26,7 @@ class MainActivity : Activity() {
     }
     private fun request(op:String,id:Long=0) = JSONObject().put("op",op).put("id",id)
     private lateinit var oneDrive:OneDrive
+    private lateinit var zmodem:ZmodemTransfers
     private lateinit var vault:Vault
     private var hosts = JSONArray()
     private var trusted = JSONObject()
@@ -93,6 +94,7 @@ class MainActivity : Activity() {
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         vault = Vault(this)
         oneDrive = OneDrive(vault) { core(it) }
+        zmodem = ZmodemTransfers(this,{core(it)},{notice(it)})
         try { hosts = JSONArray(vault.read("hosts.v1") ?: "[]");trusted = JSONObject(vault.read("trust.v1") ?: "{}") }
         catch (_:Exception) { vaultReady = false;notice(L("安全存储读取失败，禁止覆盖已有资料；仍可取消保存后临时连接。")) }
         buildWorkspace()
@@ -258,24 +260,71 @@ class MainActivity : Activity() {
     }
     private fun connectDialog(existing:JSONObject?,index:Int?) {
         val (form,scroll)=form();val credential=existing?.optJSONObject("credential")
-        form.addView(label(L("主机与认证"),15f,primary))
-        val name=field(form,L("名称"),existing?.optString("name") ?: "")
-        val address=field(form,L("主机地址"),existing?.optString("address") ?: "")
-        val user=field(form,L("用户名"),existing?.optString("user") ?: "")
-        val port=field(form,L("端口"),(existing?.optInt("port",22) ?: 22).toString()).apply { inputType=InputType.TYPE_CLASS_NUMBER }
-        val group=field(form,L("分组"),existing?.optString("group","")?.takeUnless { it=="未分组" } ?: "")
+        form.setPadding(dp(16),dp(6),dp(16),dp(8))
+        fun compactField(parent:LinearLayout,title:String,value:String="",secret:Boolean=false,multi:Boolean=false):EditText {
+            val edit=field(parent,title,value,secret,multi)
+            val container=edit.parent as LinearLayout
+            container.getChildAt(0).setPadding(dp(4),dp(5),dp(4),dp(3))
+            edit.setPadding(dp(10),dp(6),dp(10),dp(6))
+            edit.minimumHeight=dp(40)
+            return edit
+        }
+        val name=compactField(form,L("名称"),existing?.optString("name") ?: "")
+        val address=compactField(form,L("主机地址"),existing?.optString("address") ?: "")
+        val identity=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL };form.addView(identity)
+        val user=compactField(identity,L("用户名"),existing?.optString("user") ?: "")
+        val port=compactField(identity,L("端口"),(existing?.optInt("port",22) ?: 22).toString()).apply { inputType=InputType.TYPE_CLASS_NUMBER }
+        (user.parent as View).layoutParams=LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(8)}
+        (port.parent as View).layoutParams=LinearLayout.LayoutParams(dp(80),-2)
+        val group=compactField(form,L("分组"),existing?.optString("group","")?.takeUnless { it=="未分组" } ?: "")
         val keyMode=CheckBox(this).apply { text=L("使用 SSH 私钥");isChecked=!credential?.optString("pem").isNullOrEmpty() };form.addView(keyMode)
-        val password=field(form,L("SSH 密码"),credential?.optString("password") ?: "",true)
-        val pem=field(form,L("私钥内容（粘贴）"),credential?.optString("pem") ?: "",false,true)
+        val password=compactField(form,L("SSH 密码"),credential?.optString("password") ?: "",true)
+        var passwordVisible=false
+        lateinit var revealPassword:Button
+        fun setPasswordVisible(visible:Boolean) {
+            val start=password.selectionStart;val end=password.selectionEnd
+            passwordVisible=visible
+            password.transformationMethod=if(visible) null else android.text.method.PasswordTransformationMethod.getInstance()
+            if(start>=0 && end>=0) password.setSelection(start,end)
+            revealPassword.text=L(if(visible) "隐藏密码" else "显示 SSH 密码")
+            revealPassword.contentDescription=L(if(visible) "隐藏 SSH 密码" else "显示 SSH 密码")
+        }
+        revealPassword=button(L("显示 SSH 密码")) {
+            if(passwordVisible) {setPasswordVisible(false);return@button}
+            val saved=try {globalSyncPassword()} catch(_:Exception) {notice(L("无法读取全局加密密码"));return@button}
+            if(saved.isEmpty()) {setPasswordVisible(true);return@button}
+            val (verification,verificationScroll)=form()
+            verification.addView(label(L("输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。"),12f,secondary))
+            val candidate=field(verification,L("统一加密密码"),secret=true)
+            val verificationDialog=AlertDialog.Builder(this).setTitle(L("验证统一加密密码")).setView(verificationScroll)
+                .setNegativeButton(L("取消"),null).setPositiveButton(L("验证并显示"),null).create()
+            verificationDialog.setOnDismissListener {candidate.text.clear()}
+            verificationDialog.setOnShowListener {verificationDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if(candidate.text.toString()==saved) {setPasswordVisible(true);verificationDialog.dismiss()}
+                else candidate.error=L("加密密码验证失败，SSH 密码保持隐藏")
+            }}
+            verificationDialog.show()
+        }
+        val passwordGroup=password.parent as LinearLayout
+        val passwordCaption=passwordGroup.getChildAt(0)
+        passwordGroup.removeView(passwordCaption)
+        val passwordHeader=LinearLayout(this).apply {orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL}
+        passwordHeader.addView(passwordCaption,LinearLayout.LayoutParams(0,-2,1f))
+        revealPassword.layoutParams=LinearLayout.LayoutParams(-2,dp(36))
+        revealPassword.setPadding(dp(8),0,dp(8),0)
+        revealPassword.background=null
+        passwordHeader.addView(revealPassword)
+        passwordGroup.addView(passwordHeader,0)
+        val pem=compactField(form,L("私钥内容（粘贴）"),credential?.optString("pem") ?: "",false,true)
         val importKey=button(L("导入私钥文件")) {
             keyImportTarget=pem
             startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(android.content.Intent.CATEGORY_OPENABLE);type="*/*"
             },41)
         };form.addView(importKey)
-        val passphrase=field(form,L("私钥口令（可留空）"),credential?.optString("passphrase") ?: "",true)
+        val passphrase=compactField(form,L("私钥口令（可留空）"),credential?.optString("passphrase") ?: "",true)
         fun authMode() { (password.parent as View).visibility=if(keyMode.isChecked) android.view.View.GONE else android.view.View.VISIBLE;(pem.parent as View).visibility=if(keyMode.isChecked) android.view.View.VISIBLE else android.view.View.GONE;(passphrase.parent as View).visibility=(pem.parent as View).visibility;importKey.visibility=(pem.parent as View).visibility }
-        keyMode.setOnCheckedChangeListener { _,_->authMode() };authMode()
+        keyMode.setOnCheckedChangeListener { _,_->setPasswordVisible(false);authMode() };authMode()
         val save=CheckBox(this).apply { text=L("保存主机");isChecked=true };form.addView(save)
         val remember=CheckBox(this).apply { text=L("在系统安全存储中记住凭据");isChecked=credential!=null };form.addView(remember)
         remember.isEnabled=save.isChecked
@@ -373,6 +422,7 @@ class MainActivity : Activity() {
         content.addView(HorizontalScrollView(this).apply { addView(controls) })
     }
     private fun disconnect(session:Session) {
+        zmodem.close(session.handle)
         try { core(request("close",session.handle)) } catch(e:Exception) { notice(e.message ?: L("断开失败")) }
         session.closed=true;session.frame.put("status","已断开")
         if(selected===session) updateConnectionBar(session)
@@ -392,7 +442,9 @@ class MainActivity : Activity() {
                             if(statusChanged) rebuildTabs()
                             if(selected===session) { terminal.snapshot=frame;updateConnectionBar(session) }
                             if(frame.optBoolean("needsTrust")&&!session.trustShown) { session.trustShown=true;verify(session,frame.optString("fingerprint")) }
-                        };pollRunning=false
+                        }
+                        if(!destroyed) for(session in active) if(!session.closed) zmodem.update(session.handle,session.frame)
+                        pollRunning=false
                     }
                 }
             }
@@ -732,6 +784,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(zmodem.result(requestCode,resultCode,data)) return
         if(requestCode!=41 || resultCode!=RESULT_OK) return
         val target=keyImportTarget ?: return
         val uri=data?.data ?: return
@@ -816,6 +869,7 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         hideQuitProgress()
+        zmodem.destroy()
         destroyed=true;handler.removeCallbacksAndMessages(null)
         for(session in sessions) try { core(request("close",session.handle)) } catch(_:Exception) {}
         polling.shutdownNow();workers.shutdownNow();super.onDestroy()
