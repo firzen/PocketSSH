@@ -101,9 +101,9 @@ cargo clippy --all-targets -- -D warnings
 scripts/test-local-vault.sh
 scripts/test-auto-sync.sh
 scripts/test-terminal-focus.sh
-scripts/test-terminal-selection.sh
+sh scripts/test-terminal-selection.sh
 scripts/test-window-behavior.sh
-scripts/test-settings.sh
+sh scripts/test-settings.sh
 sh scripts/test-file-drop.sh
 ```
 
