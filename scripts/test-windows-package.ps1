@@ -37,13 +37,20 @@ try {
     $settings.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     $deadline = (Get-Date).AddSeconds(15)
     do {
-        $about = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.AndCondition]::new(
+        $about = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.AndCondition]::new(
             [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id),
             [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, '设置 · 关于')))
         if ($null -ne $about) { break }
         Start-Sleep -Milliseconds 250
     } while ((Get-Date) -lt $deadline)
-    if ($null -eq $about) { throw 'About settings window did not appear' }
+    if ($null -eq $about) {
+        $process.Refresh()
+        Write-Output "Process exited: $($process.HasExited)"
+        $elements = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id))
+        foreach ($element in $elements) { Write-Output "UI: $($element.Current.ControlType.ProgrammaticName) $($element.Current.Name)" }
+        Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in @('.NET Runtime','Application Error') } | ForEach-Object { Write-Output $_.Message }
+        throw 'About settings window did not appear'
+    }
     foreach ($name in @('PocketSSH', '版本 0.3.6', '检查更新', '查看发布页面')) {
         if ($null -eq $about.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $name))) { throw "About content missing: $name" }
     }
