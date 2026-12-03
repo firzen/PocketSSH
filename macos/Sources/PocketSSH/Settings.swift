@@ -14,7 +14,7 @@ struct PreferencesView: View {
     @State private var showSecurity = true
     private var sidebarWidth: CGFloat {
         let font = NSFont.systemFont(ofSize:13)
-        let titleWidth = ["外观","终端","同步"].map {
+        let titleWidth = ["外观","终端","同步","关于"].map {
             (L($0) as NSString).size(withAttributes:[.font:font]).width
         }.max() ?? 0
         // Include icon, spacing, row padding and sidebar padding without compressing titles.
@@ -50,10 +50,10 @@ struct PreferencesView: View {
         HStack(spacing:0) {
             VStack(alignment:.leading,spacing:4) {
                 Text(L("设置")).font(.system(size:15,weight:.semibold)).padding(.horizontal,10).padding(.bottom,10)
-                ForEach(["外观","终端","同步"],id:\.self) { item in
+                ForEach(["外观","终端","同步","关于"],id:\.self) { item in
                     Button { prefs.section = item } label: {
                         HStack(spacing:8) {
-                            Label(L(item),systemImage:item == "外观" ? "paintpalette" : item == "终端" ? "terminal" : "arrow.triangle.2.circlepath")
+                            Label(L(item),systemImage:item == "外观" ? "paintpalette" : item == "终端" ? "terminal" : item == "同步" ? "arrow.triangle.2.circlepath" : "info.circle")
                                 .lineLimit(1).fixedSize(horizontal:true,vertical:false)
                             Spacer(minLength:0)
                         }
@@ -68,7 +68,9 @@ struct PreferencesView: View {
             Group {
             VStack(alignment:.leading,spacing:0) {
             Text(L(prefs.section)).font(.title2.bold()).padding(.horizontal,22).padding(.top,22)
-            if prefs.section == "同步" {
+            if prefs.section == "关于" {
+                AboutView()
+            } else if prefs.section == "同步" {
                 if Vault.store.password != nil {
                     ScrollView {
                         VStack(alignment:.leading,spacing:10) {

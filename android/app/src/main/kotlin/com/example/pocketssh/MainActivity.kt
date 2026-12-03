@@ -588,7 +588,52 @@ class MainActivity : Activity() {
         row(L("终端"),L("等宽字体")+" · "+preferences.getFloat("terminalSize",if(wide) 14f else 11f).toInt()+" sp",R.drawable.ic_terminal) {terminalSettings()}
         row(L("同步"),"S3 / R2 · OneDrive",R.drawable.ic_sync) {syncDialog()}
         row(L("语言"),when(Localization.language) {"en"->"English";"zh"->"简体中文";else->L("跟随系统")},R.drawable.ic_language) {languageDialog()}
+        row(L("关于"),"PocketSSH",R.drawable.ic_settings) {aboutDialog()}
         page=settingsPage(L("设置"),ScrollView(this).apply {addView(body)})
+    }
+    private fun aboutDialog() {
+        @Suppress("DEPRECATION")
+        val info=packageManager.getPackageInfo(packageName,0)
+        val body=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(4),dp(20),dp(20))}
+        body.addView(label("PocketSSH",26f).apply {setTypeface(null,Typeface.BOLD)})
+        @Suppress("DEPRECATION")
+        val build=if(android.os.Build.VERSION.SDK_INT>=28) info.longVersionCode else info.versionCode.toLong()
+        body.addView(label(L("版本 {0}（构建 {1}）",info.versionName ?: "—",build),14f,secondary))
+        body.addView(label(L("PocketSSH 是一款 SSH 客户端，提供会话管理、多标签终端、文件传输和加密同步。")))
+        val status=label("",14f,secondary);body.addView(status)
+        val download=button(L("查看发布页面")) {
+            try {startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://github.com/firzen/PocketSSH/releases/latest")))}
+            catch(_:android.content.ActivityNotFoundException) {status.text=L("无法打开浏览器。")}
+        }
+        lateinit var check:Button
+        fun checkRelease() {
+            check.isEnabled=false;status.text=L("正在检查更新…");download.text=L("查看发布页面")
+            workers.execute {
+                val result=try {
+                    val connection=java.net.URL("https://api.github.com/repos/firzen/PocketSSH/releases/latest").openConnection() as java.net.HttpURLConnection
+                    try {
+                        connection.connectTimeout=20000;connection.readTimeout=20000
+                        connection.setRequestProperty("Accept","application/vnd.github+json");connection.setRequestProperty("User-Agent","PocketSSH")
+                        when(connection.responseCode) {
+                            404 -> "暂未找到正式发布版本。" to null
+                            200 -> {
+                                val release=JSONObject(connection.inputStream.bufferedReader().use {it.readText()})
+                                val tag=release.getString("tag_name")
+                                val newer=ReleaseVersion.compare(tag,info.versionName ?: "")
+                                if(release.optBoolean("draft") || release.optBoolean("prerelease") || newer==null) "无法比较版本，请前往发布页面查看。" to null
+                                else if(newer>0) "发现新版本" to tag else "当前已是最新版本。" to null
+                            }
+                            else -> error("Release request failed")
+                        }
+                    } finally {connection.disconnect()}
+                } catch(_:Exception) {"检查更新失败，请稍后重试或前往发布页面。" to null}
+                handler.post {if(!destroyed) {check.isEnabled=true;status.text=L(result.first)+(result.second?.let {" · $it"} ?: "");download.text=L(if(result.second!=null) "下载新版本" else "查看发布页面")}}
+            }
+        }
+        check=button(L("检查更新")) {checkRelease()};body.addView(check);body.addView(download)
+        body.addView(label(L("更新检查通过 GitHub 获取正式发布版本，下载后手动安装。"),12f,secondary))
+        settingsPage(L("关于"),ScrollView(this).apply {addView(body)}) {settingsDialog()}
+        checkRelease()
     }
     private fun languageDialog() {
         val body=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(4),dp(20),dp(20))}

@@ -29,6 +29,26 @@ try {
     } while ((Get-Date) -lt $deadline)
     if ($process.MainWindowHandle -eq 0 -or $process.MainWindowTitle -ne 'PocketSSH') { throw 'PocketSSH main window did not appear' }
     Write-Output 'PASS: packaged WPF app starts and exposes its PocketSSH main window on Windows'
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $settings = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, '⚙  设置'))
+    if ($null -eq $settings) { throw 'Settings button is missing' }
+    $settings.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        $about = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.AndCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id),
+            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, '设置 · 关于')))
+        if ($null -ne $about) { break }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    if ($null -eq $about) { throw 'About settings window did not appear' }
+    foreach ($name in @('PocketSSH', '版本 0.3.6', '检查更新', '查看发布页面')) {
+        if ($null -eq $about.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $name))) { throw "About content missing: $name" }
+    }
+    Write-Output 'PASS: Windows Settings opens About with product, version, update check and releases link'
+
 } finally {
     if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
 }

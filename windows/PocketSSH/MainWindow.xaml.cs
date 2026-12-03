@@ -19,6 +19,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { MessageBox.Show(this, "无法读取本机加密资料，已停止加载以保护原文件。\n" + ex.Message); Loaded += (_, _) => Close(); }
         timer.Tick += Poll; timer.Start(); Closing += OnClosing;
     }
+    private void OpenSettings(object sender, RoutedEventArgs e) => new SettingsWindow(this).ShowDialog();
     private void RefreshHosts()
     {
         Hosts.Items.Clear();

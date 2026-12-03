@@ -14,6 +14,7 @@
   <DockPanel Background="#1C252E">
    <Grid DockPanel.Dock="Top" Height="44" Margin="14,0,8,0"><TextBlock VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12" Text="▤  主机"/><Button HorizontalAlignment="Right" Content="＋" FontSize="20" ToolTip="新建连接（Ctrl+N）" Click="AddHost"/></Grid>
    <Border DockPanel.Dock="Top" CornerRadius="5" Background="#121920" Margin="10,0,10,8"><DockPanel Margin="8,5"><TextBlock Text="⌕" Foreground="{StaticResource Secondary}" Margin="0,0,6,0" VerticalAlignment="Center"/><TextBox x:Name="Search" Background="Transparent" Foreground="#E5E8EB" CaretBrush="#78D9B8" BorderThickness="0" Padding="0" Margin="0" FontSize="11" TextChanged="SearchChanged" ToolTip="搜索主机或分组（Ctrl+Shift+F）"/></DockPanel></Border>
+   <Button DockPanel.Dock="Bottom" Content="⚙  设置" HorizontalAlignment="Left" Margin="8" Click="OpenSettings"/>
    <Border DockPanel.Dock="Bottom" BorderBrush="#303A44" BorderThickness="0,1,0,0" Padding="6"><Button HorizontalAlignment="Left" Content="▶  连接所选主机" Click="ConnectHost" FontSize="12"/></Border>
    <Grid><TreeView x:Name="Hosts" Background="Transparent" BorderThickness="0" MouseDoubleClick="ConnectHost" PreviewKeyDown="HostKeyDown" Padding="6"/><TextBlock x:Name="NoHosts" Text="暂无主机，点击 + 添加" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Secondary}" IsHitTestVisible="False"/></Grid>
   </DockPanel>
