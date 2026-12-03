@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">PocketSSH</h1>
-<p align="center"><strong>跨平台时刻保持同步的 SSH 客户端</strong><br />A cross-platform SSH client that keeps connection data in sync.</p>
+<p align="center"><strong>A cross-platform SSH client that keeps connection data in sync.</strong></p>
 
 PocketSSH brings saved hosts, tabbed terminals, and encrypted connection sync to native desktop and mobile interfaces. Organize connections once and carry them between Mac and Android using cloud storage under your control. An initial Windows client is also available; Windows cloud sync is still in development.
 
@@ -30,11 +30,11 @@ Download the latest build from [GitHub Releases](https://github.com/firzen/Pocke
 
 ## Screenshots
 
-Actual macOS settings windows, captured from the running native app. The terminal text is the built-in font preview, not a live SSH session.
+Actual macOS connection and sync settings screens with English interface text. Connection and credential fields are empty; no SSH session or cloud operation is started for these screenshots.
 
-| Appearance | Terminal font |
+| SSH connection | Encrypted sync |
 | --- | --- |
-| ![macOS appearance settings](docs/screenshots/macos-appearance-settings.png) | ![macOS terminal settings with Source Code Pro](docs/screenshots/macos-terminal-settings.png) |
+| ![SSH connection setup](docs/screenshots/macos-connection.png) | ![Encrypted sync settings](docs/screenshots/macos-sync-settings.png) |
 
 ## Features
 
@@ -97,7 +97,7 @@ For R2, use the S3 API endpoint supplied by the console, region `auto`, and cred
 
 Choose OneDrive, configure a registered Microsoft personal-account application client ID, and sign in through the system browser. Data is stored in the application's dedicated folder. Authorization uses PKCE and does not require a client secret.
 
-Custom builds must register the platform callback correctly, especially the Android package and signing certificate. See the [OneDrive implementation notes](docs/development/native-migration.md#onedrive-加密同步) for protocol and callback details. These development notes are currently in Chinese.
+Custom builds must register the platform callback correctly, especially the Android package and signing certificate. See the [OneDrive implementation notes](docs/development/native-migration.md#onedrive-%E5%8A%A0%E5%AF%86%E5%90%8C%E6%AD%A5) for protocol and callback details. These development notes are currently in Chinese.
 
 ### How changes are merged
 
@@ -105,7 +105,7 @@ Normal sync maintains a single `workspace.enc` file. A three-way merge compares 
 
 Unchanged data is not uploaded. ETag-based conditional writes detect concurrent changes and retry within a fixed limit. Uploads are read back and verified. After the first successful full manual sync has been saved locally, automatic sync runs on launch and normal quit. Forced process termination does not guarantee exit sync.
 
-Legacy snapshots are read only during initial migration. After migration, the app stops scanning or appending history; old cloud files remain. Upgrade all devices to the single-file sync version. See the [current sync format](docs/development/native-migration.md#当前同步方式单份云端资料).
+Legacy snapshots are read only during initial migration. After migration, the app stops scanning or appending history; old cloud files remain. Upgrade all devices to the single-file sync version. See the [current sync format](docs/development/native-migration.md#%E5%BD%93%E5%89%8D%E5%90%8C%E6%AD%A5%E6%96%B9%E5%BC%8F%E5%8D%95%E4%BB%BD%E4%BA%91%E7%AB%AF%E8%B5%84%E6%96%99).
 
 ## Data protection and current limits
 
