@@ -3,11 +3,21 @@
 </p>
 
 <h1 align="center">PocketSSH</h1>
-<p align="center"><strong>A native SSH client for macOS and Android, with an initial Windows client.</strong><br />Organize hosts, switch between sessions, and sync encrypted connection data using your own cloud storage.</p>
+<p align="center"><strong>跨平台时刻保持同步的 SSH 客户端</strong><br />A cross-platform SSH client that keeps connection data in sync.</p>
 
-**Keep your servers in one workspace.** PocketSSH combines grouped hosts, tabbed terminals, and encrypted sync across Mac and Android devices. Its visual design takes inspiration from Termius, with session organization and keyboard behavior inspired by SecureCRT.
+PocketSSH brings saved hosts, tabbed terminals, and encrypted connection sync to native desktop and mobile interfaces. Organize connections once and carry them between Mac and Android using cloud storage under your control. An initial Windows client is also available; Windows cloud sync is still in development.
 
-Built with a **shared Rust core and native SwiftUI, Kotlin, and WPF interfaces**. The app is under active development and can be built locally. macOS builds use ad-hoc signing; Android builds use a debug signature.
+## Highlights
+
+- **Connections that travel across devices.** Sync hosts, groups, and saved SSH credentials between macOS and Android through S3 / Cloudflare R2 or OneDrive. After the first successful manual sync, automatic sync runs on launch and normal quit. Sync covers connection data; running SSH sessions stay on their original device.
+- **A workspace for multiple servers.** Group and search saved hosts, open quick connections, and switch between session tabs. Disconnect or reconnect individual sessions without leaving the workspace.
+- **Native interfaces on each platform.** SwiftUI on macOS, Kotlin on Android, and an initial WPF client on Windows share a Rust core. Android adapts from phone navigation to a side-by-side host list and terminal on wider screens.
+- **A terminal built for daily work.** UTF-8, wide characters, colors, alternate screen, bracketed paste, resizing, and scrollback. macOS adds drag selection and familiar keyboard shortcuts; Android provides a shortcut row for control sequences and navigation.
+- **File transfers alongside the shell.** Drag Finder files onto a macOS terminal for SFTP upload, or use remote `rz` / `sz` for ZMODEM transfers on macOS and Android, including nested SSH sessions.
+- **Encrypted data, self-managed storage.** Cloud data uses Argon2id and XChaCha20-Poly1305. Confirm host fingerprints before connecting, and authenticate with passwords or private keys, including passphrase-protected keys.
+- **An interface that fits the setup.** Light and dark appearance, English and Simplified Chinese, adjustable terminal text, and bundled Source Code Pro on macOS and Android.
+
+Automatic sync runs at launch and normal quit, rather than continuously in the background. Platform-specific capabilities and current limits are detailed below.
 
 ## Downloads
 
@@ -26,14 +36,6 @@ Actual macOS settings windows, captured from the running native app. The termina
 | --- | --- |
 | ![macOS appearance settings](docs/screenshots/macos-appearance-settings.png) | ![macOS terminal settings with Source Code Pro](docs/screenshots/macos-terminal-settings.png) |
 
-## From saved hosts to a terminal
-
-1. **Save a connection.** Enter the host, port, and username, choose password or private-key authentication, and optionally save credentials and assign a group.
-2. **Verify the fingerprint.** Confirm the server fingerprint on the first connection. Changes to a trusted fingerprint block subsequent connections.
-3. **Switch sessions.** Connect from the host tree and move between tabs, each with its own connection state.
-
-On macOS, resize the sidebar, expand groups, search hosts, double-click to connect, or right-click to edit. Android phones switch between hosts and sessions through bottom navigation; wider screens display hosts beside the terminal. Hold a host to edit it.
-
 ## Features
 
 | Hosts and sessions | Native terminal | Encrypted sync |
@@ -48,6 +50,14 @@ On macOS, resize the sidebar, expand groups, search hosts, double-click to conne
 - **Languages:** English and Simplified Chinese. The default language follows the system automatically on first launch. Choose System default, English, or Simplified Chinese in macOS Settings → Appearance or Android Settings → Language; the choice is saved locally and takes effect immediately without disconnecting SSH sessions. Chinese language preferences use Chinese; other languages fall back to English. Host names, custom groups, credentials, and server output are never translated.
 
 Android’s terminal shortcut row includes Esc, Tab, Ctrl-C, the Ctrl-A then D sequence, Enter, and arrow keys.
+
+## From saved hosts to a terminal
+
+1. **Save a connection.** Enter the host, port, and username, choose password or private-key authentication, and optionally save credentials and assign a group.
+2. **Verify the fingerprint.** Confirm the server fingerprint on the first connection. Changes to a trusted fingerprint block subsequent connections.
+3. **Switch sessions.** Connect from the host tree and move between tabs, each with its own connection state.
+
+On macOS, resize the sidebar, expand groups, search hosts, double-click to connect, or right-click to edit. Android phones switch between hosts and sessions through bottom navigation; wider screens display hosts beside the terminal. Hold a host to edit it.
 
 ## Drag-and-drop uploads on macOS
 
