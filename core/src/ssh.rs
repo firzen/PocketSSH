@@ -132,8 +132,6 @@ pub struct Connect {
     pub passphrase: String,
     #[serde(default)]
     pub trusted: String,
-    #[serde(default)]
-    pub report_directory: bool,
     #[serde(default = "rows")]
     pub rows: u16,
     #[serde(default = "cols")]
@@ -332,96 +330,6 @@ async fn connect_transport(
     }
     unreachable!()
 }
-// A private OSC message uses base64 so arbitrary directory names cannot inject controls.
-// This command is sent only once, immediately after starting the interactive shell.
-const CWD_INTEGRATION: &str = concat!(r#" __pocketssh_cwd() { printf '\033]777;PocketSSH;cwd;%s\007' "$(printf '%s' "$PWD" | base64 | tr -d '\r\n')"; }; if [ -n "${BASH_VERSION-}" ]; then if declare -p PROMPT_COMMAND 2>/dev/null | grep -q '^declare -a'; then eval 'PROMPT_COMMAND+=(__pocketssh_cwd)'; else PROMPT_COMMAND="${PROMPT_COMMAND-}"$'\n''__pocketssh_cwd'; fi; elif [ -n "${ZSH_VERSION-}" ]; then eval 'precmd_functions+=(__pocketssh_cwd)'; fi; __pocketssh_cwd"#, "\n");
-
-// Bootstrap output is kept outside the visible parser, including PTY/readline echoes.
-// Remove only the injected command echoes; retain banners and other server output.
-#[derive(Default)]
-struct DirectoryBootstrap(Vec<u8>);
-impl DirectoryBootstrap {
-    fn without_command_echo(data: &[u8]) -> Vec<u8> {
-        let begin = b" __pocketssh_cwd() {";
-        let end = b"; __pocketssh_cwd";
-        let mut output = Vec::new();
-        let mut remaining = data;
-        while let Some(start) = remaining.windows(begin.len()).position(|w| w == begin) {
-            let command = &remaining[start..];
-            if let Some(finish) = command.windows(end.len()).position(|w| w == end) {
-                let line_start = remaining[..start].iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-                let prefix = &remaining[line_start..start];
-                let mut prompt = vt100::Parser::new(4, 300, 0);
-                prompt.process(prefix);
-                let text = prompt.screen().contents();
-                let is_prompt = text.trim_end().ends_with(['$', '#', '%', '>']);
-                let remove_line = prefix.is_empty() || is_prompt;
-                output.extend_from_slice(&remaining[..if remove_line { line_start } else { start }]);
-                remaining = &command[finish + end.len()..];
-                if remove_line {
-                    if remaining.starts_with(b"\r\n") { remaining = &remaining[2..]; }
-                    else if remaining.starts_with(b"\n") { remaining = &remaining[1..]; }
-                }
-            } else {
-                // No complete echo: preserve all bytes rather than deleting server output.
-                output.extend_from_slice(remaining);
-                return output;
-            }
-        }
-        output.extend_from_slice(remaining);
-        output
-    }
-    fn push(&mut self, data: &[u8]) -> Option<Vec<u8>> {
-        self.0.extend_from_slice(data);
-        let marker = b"\x1b]777;PocketSSH;cwd;";
-        let mut offset = 0;
-        while let Some(start) = self.0[offset..].windows(marker.len()).position(|w| w == marker) {
-            let start = offset + start;
-            let body = start + marker.len();
-            let end = body + self.0[body..].iter().position(|b| *b == 7)?;
-            use base64::Engine;
-            if let Ok(path) = base64::engine::general_purpose::STANDARD.decode(&self.0[body..end]) {
-                if std::str::from_utf8(&path).is_ok_and(|p| p.starts_with('/') && !p.contains('\0')) {
-                    return Some(Self::without_command_echo(&self.0));
-                }
-            }
-            offset = end + 1;
-        }
-        None
-    }
-}
-async fn install_directory_reporting(
-    channel: &mut russh::Channel<client::Msg>,
-    state: &Arc<Mutex<State>>,
-) -> Result<(), String> {
-    channel.data(CWD_INTEGRATION.as_bytes()).await.map_err(|_| "无法启用目录报告")?;
-    let mut bootstrap = DirectoryBootstrap::default();
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    if let Some(visible) = bootstrap.push(&data) {
-                        let mut s = state.lock().unwrap();
-                        s.parser.process(&visible); s.revision += 1;
-                        crate::changes::notify();
-                        return Ok(());
-                    }
-                }
-                Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => return Err("会话已断开".to_string()),
-                _ => {}
-            }
-        }
-    }).await;
-    // Unsupported shells remain usable; uploads require an explicit directory.
-    if result.is_err() {
-        let visible = DirectoryBootstrap::without_command_echo(&bootstrap.0);
-        let mut s = state.lock().unwrap();
-        s.parser.process(&visible); s.revision += 1;
-        crate::changes::notify();
-    }
-    result.unwrap_or(Ok(()))
-}
-
 pub fn current_directory(id: u64) -> Result<Value, String> {
     let all = sessions().lock().unwrap();
     let session = all.get(&id).ok_or("会话已关闭")?;
@@ -477,8 +385,6 @@ pub fn start(mut config: Connect) -> Result<Value, String> {
    request_reply(&mut channel,&worker).await?;
    channel.request_shell(true).await.map_err(|_|"Shell 请求失败")?;
    request_reply(&mut channel,&worker).await?;
-   // Install an in-memory prompt hook, preserving existing Bash/Zsh hooks.
-   if config.report_directory { install_directory_reporting(&mut channel,&worker).await?; }
    status(&worker,"已连接");
    let mut zmodem = crate::zmodem::Engine::default();
    let mut clock = tokio::time::interval(Duration::from_millis(25));
@@ -902,7 +808,6 @@ mod tests {
             pem: String::new(),
             passphrase: String::new(),
             trusted: String::new(),
-            report_directory: false,
             rows: 24,
             cols: 80,
         };
@@ -1222,8 +1127,6 @@ mod zmodem_ssh_tests;
 #[cfg(test)]
 mod cwd_tests {
     use super::*;
-    #[cfg(unix)]
-    use std::io::Write;
     #[test]
     fn directory_reports_decode_fragmented_osc_and_standard_urls() {
         let mut parser=vt100::Parser::new_with_callbacks(24,80,0,Replies::default());
@@ -1237,116 +1140,5 @@ mod cwd_tests {
         parser.process(b"\x1b]7;file://remote-host/tmp/new%20directory\x1b\\");
         #[cfg(unix)]
         assert_eq!(parser.callbacks().1.as_deref(),Some("/tmp/new directory"));
-    }
-    #[cfg(unix)]
-    #[test]
-    fn bash_zsh_prompt_hooks_follow_cd_without_changing_configuration() {
-        let root=std::env::temp_dir().join(format!("pocketssh-cwd-{:x}",rand::random::<u64>()));
-        let destination=root.join("中文 空格; folder");
-        std::fs::create_dir_all(&destination).unwrap();
-        for (shell,args) in [("/bin/bash",vec!["--noprofile","--norc","-i"]),("/bin/zsh",vec!["-f","-i"])] {
-            for previous in ["printf old-hook", "printf old-hook;"] {
-                let mut child=std::process::Command::new(shell).args(&args)
-                    .env("PROMPT_COMMAND",previous)
-                    .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
-                let commands=format!("{}cd '{}'\nprintf 'done'\nexit\n",CWD_INTEGRATION,destination.to_string_lossy());
-                child.stdin.take().unwrap().write_all(commands.as_bytes()).unwrap();
-                let output=child.wait_with_output().unwrap();
-                assert!(output.status.success());
-                let mut parser=vt100::Parser::new_with_callbacks(24,80,0,Replies::default());
-                parser.process(&output.stdout);
-                assert_eq!(parser.callbacks().1.as_deref(),destination.to_str(),"{shell}");
-                if shell.ends_with("bash") { assert!(String::from_utf8_lossy(&output.stdout).contains("old-hook")); }
-            }
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod silent_bootstrap_tests {
-    use super::*;
-    #[test]
-    fn fragmented_bootstrap_hides_echo_and_retains_prompt_and_directory() {
-        let mut bootstrap=DirectoryBootstrap::default();
-        let mut output=None;
-        let raw=b"login banner\r\n __pocketssh_cwd() { echoed bootstrap }; __pocketssh_cwd\r\n\x1b]777;PocketSSH;cwd;L3RtcA==\x07user@host $ ";
-        for chunk in raw.chunks(5) {
-            if let Some(visible)=bootstrap.push(chunk) { output=Some(visible); break; }
-        }
-        let visible=output.unwrap();
-        assert!(String::from_utf8_lossy(&visible).contains("login banner"));
-        assert!(!String::from_utf8_lossy(&visible).contains("__pocketssh_cwd"));
-        let mut parser=vt100::Parser::new_with_callbacks(24,80,100,Replies::default());
-        parser.process(&visible);
-        assert_eq!(parser.callbacks().1.as_deref(),Some("/tmp"));
-        // A bogus report must not expose the remaining echoed command.
-        let mut bootstrap=DirectoryBootstrap::default();
-        assert!(bootstrap.push(b"\x1b]777;PocketSSH;cwd;invalid!\x07echo").is_none());
-        assert!(bootstrap.push(b"\x1b]777;PocketSSH;cwd;L3RtcA==\x07$ ").unwrap().ends_with(b"$ "));
-    }
-    #[test]
-    fn initialization_removes_only_its_prompt_line_and_enter() {
-        let command = CWD_INTEGRATION.trim_end_matches('\n');
-        let banner = "Last login: today\r\nWelcome to server\r\n";
-        let prompt = "\x1b[32mubuntu@server\x1b[0m:~$ ";
-        let report = "\x1b]777;PocketSSH;cwd;L3RtcA==\x07";
-        let raw = format!("{command}\r\n{banner}{prompt}{command}\r\n{report}{prompt}");
-        let visible = DirectoryBootstrap::without_command_echo(raw.as_bytes());
-        assert_eq!(visible, format!("{banner}{report}{prompt}").as_bytes());
-        let mut parser = vt100::Parser::new(24, 80, 100);
-        parser.process(&visible);
-        assert_eq!(parser.screen().contents().matches("ubuntu@server").count(), 1);
-        assert_eq!(parser.screen().cursor_position().0, 2);
-    }
-    #[cfg(target_os="macos")]
-    #[test]
-    fn real_bash_and_zsh_pty_echoes_are_hidden_and_cd_still_reports() {
-        use std::io::Write;
-        let runner=r#"
-import os, pty, subprocess, sys, select, time, fcntl, termios
-master, slave = pty.openpty()
-def setup():
-    os.setsid()
-    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-    os.write(1, b"SERVER-WELCOME-BANNER\r\n")
-p = subprocess.Popen(["/bin/sh", "-c", "sleep 0.05; printf 'SERVER-AFTER-ECHO\\n'; exec \"$@\"", "bootstrap-test"] + sys.argv[1:], stdin=slave, stdout=slave, stderr=slave, preexec_fn=setup)
-os.close(slave)
-os.write(master, sys.stdin.buffer.read())
-output = bytearray()
-deadline = time.monotonic() + 10
-while time.monotonic() < deadline:
-    if select.select([master], [], [], 0.1)[0]:
-        try:
-            data = os.read(master, 65536)
-        except OSError:
-            break
-        if not data:
-            break
-        output.extend(data)
-if p.poll() is None:
-    p.kill()
-p.wait()
-os.close(master)
-sys.stdout.buffer.write(output)
-"#;
-        for args in [vec!["/bin/bash","--noprofile","--norc","-i"],vec!["/bin/zsh","-f","-i"]] {
-            let mut process=std::process::Command::new("/usr/bin/python3").arg("-c").arg(runner).args(&args)
-                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-            let commands=format!("{}cd /tmp\nprintf 'terminal-ready\\n'\nexit\n",CWD_INTEGRATION);
-            process.stdin.take().unwrap().write_all(commands.as_bytes()).unwrap();
-            let output=process.wait_with_output().unwrap();
-            assert!(output.status.success());
-            assert!(String::from_utf8_lossy(&output.stdout).contains("__pocketssh_cwd"),"test must exercise actual echo");
-            let mut bootstrap=DirectoryBootstrap::default();
-            let visible=bootstrap.push(&output.stdout).expect("directory report missing");
-            assert!(!String::from_utf8_lossy(&visible).contains("__pocketssh_cwd"),"{} leaked bootstrap",args[0]);
-            let mut parser=vt100::Parser::new_with_callbacks(24,80,100,Replies::default());
-            parser.process(&visible);
-            assert_eq!(parser.callbacks().1.as_deref(),Some("/tmp"));
-            assert!(parser.screen().contents().contains("terminal-ready"));
-            assert!(parser.screen().contents().contains("SERVER-WELCOME-BANNER"));
-            assert!(parser.screen().contents().contains("SERVER-AFTER-ECHO"));
-        }
     }
 }

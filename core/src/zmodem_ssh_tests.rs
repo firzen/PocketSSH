@@ -174,7 +174,6 @@ fn zmodem_over_ssh_then_terminal_input() {
             .to_string(),
         passphrase: String::new(),
         trusted: fingerprint,
-        report_directory: false,
         rows: 24,
         cols: 80,
     })

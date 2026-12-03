@@ -118,7 +118,6 @@ fn actual_sftp_upload_overwrite_cancel_and_disconnect() {
             .to_string(),
         passphrase: String::new(),
         trusted: fingerprint,
-        report_directory: false,
         rows: 24,
         cols: 80,
     })

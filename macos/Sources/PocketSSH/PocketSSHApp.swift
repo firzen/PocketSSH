@@ -57,7 +57,6 @@ import CoreText
             var connection = host.json
             connection.removeValue(forKey:"credential")
             connection["password"] = credential.password; connection["pem"] = credential.pem; connection["passphrase"] = credential.passphrase
-            connection["report_directory"] = true
             connection["trusted"] = trusted["\(host.address):\(host.port)"] ?? ""
             let response = try Core.call(["op":"connect","connection":connection])
             guard let handle = response["id"] as? UInt64 else { throw CoreFailure(message:L("无法创建 SSH 会话")) }
