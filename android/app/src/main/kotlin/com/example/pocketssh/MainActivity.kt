@@ -88,9 +88,12 @@ class MainActivity : Activity() {
         setTheme(if(light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme)
         super.onCreate(savedInstanceState)
         Localization.language=preferences.getString("language","system") ?: "system"
-        if(preferences.getString("terminalFont",null) in listOf(null,"monospace","serif-monospace")) {
+        val savedFont=preferences.getString("terminalFont",null)
+        val migrateDefault=!preferences.getBoolean("sourceCodeProDefaultApplied",false) && savedFont==TerminalFonts.NOTO_CJK_MONO
+        if(savedFont in listOf(null,"monospace","serif-monospace") || migrateDefault) {
             preferences.edit().putString("terminalFont",TerminalFonts.DEFAULT).apply()
         }
+        preferences.edit().putBoolean("sourceCodeProDefaultApplied",true).apply()
         if(android.os.Build.VERSION.SDK_INT>=33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { navigateBack() }
         }
@@ -446,7 +449,8 @@ class MainActivity : Activity() {
         }
         content.addView(terminal,LinearLayout.LayoutParams(-1,0,1f));terminal.requestFocus()
         val controls=LinearLayout(this)
-        for((label,text) in listOf("Esc" to "\u001b","Tab" to "\t","Ctrl-C" to "\u0003","Ctrl-D" to "\u0004")) controls.addView(button(label) { terminal.input(text,false,false) })
+        for((label,text) in listOf("Esc" to "\u001b","Tab" to "\t","Ctrl-C" to "\u0003","Ctrl-A,D" to "\u0001d")) controls.addView(button(label) { terminal.input(text,false,false) })
+        controls.addView(button("↵") { terminal.input("\r",false,false) }.apply { contentDescription=L("回车") })
         for((label,key) in listOf("↑" to "up","↓" to "down","←" to "left","→" to "right")) controls.addView(button(label) { terminal.input(key,true,false) })
         content.addView(HorizontalScrollView(this).apply { addView(controls) })
     }
@@ -709,7 +713,7 @@ class MainActivity : Activity() {
         var sizeBar:SeekBar?=null
         fun refresh(apply:Boolean=true) {
             val family=preferences.getString("terminalFont",TerminalFonts.DEFAULT) ?: TerminalFonts.DEFAULT
-            fontButton.text=L("等宽字体　　")+if(family==TerminalFonts.DEFAULT) L("中英统一等宽（Noto）") else L("系统等宽")
+            fontButton.text=L("等宽字体　　")+when(family) { TerminalFonts.SOURCE_CODE_PRO -> "Source Code Pro"; "system-monospace" -> L("系统等宽"); else -> L("中英统一等宽（Noto）") }
             preview.text=L("user@server ~ % ls -la\nDocuments  Downloads  README.md\n连接成功 · UTF-8")
             preview.textSize=preferences.getFloat("terminalSize",if(resources.configuration.smallestScreenWidthDp<600) 11f else 14f)
             preview.typeface=TerminalFonts.face(this,family)
@@ -721,7 +725,7 @@ class MainActivity : Activity() {
             if(apply) for(session in sessions) session.fontSizeSp=null
             if(apply && ::terminal.isInitialized) { terminal.fontSizeSp=preview.textSize/resources.displayMetrics.scaledDensity;terminal.configureStyle(family,light) }
         }
-        fontButton=button(L("等宽字体")) { choice(L("等宽字体"),arrayOf(L("中英统一等宽（Noto）"),L("系统等宽")),arrayOf(TerminalFonts.DEFAULT,"system-monospace"),"terminalFont") { refresh() } }
+        fontButton=button(L("等宽字体")) { choice(L("等宽字体"),arrayOf(L("中英统一等宽（Noto）"),L("系统等宽"),"Source Code Pro"),arrayOf(TerminalFonts.NOTO_CJK_MONO,"system-monospace",TerminalFonts.SOURCE_CODE_PRO),"terminalFont") { refresh() } }
         form.addView(fontButton)
         form.addView(sizeLabel)
         form.addView(SeekBar(this).apply {

@@ -125,7 +125,7 @@ struct PreferencesView: View {
                         Picker(L("界面字号"),selection:$prefs.interfaceSize) { Text(L("小")).tag(-1.0); Text(L("标准")).tag(0.0); Text(L("大")).tag(2.0) }.pickerStyle(.segmented)
                         Button(L("恢复默认")) { prefs.interfaceSize = 0 }
                     } else {
-                        Picker(L("等宽字体"),selection:$prefs.terminalFont) { Text(L("系统等宽")).tag("System"); Text("Menlo").tag("Menlo"); Text("Monaco").tag("Monaco") }
+                        Picker(L("等宽字体"),selection:$prefs.terminalFont) { Text(L("系统等宽")).tag("System"); Text("Menlo").tag("Menlo"); Text("Monaco").tag("Monaco"); Text("Source Code Pro").tag("SourceCodePro-Regular") }
                         Stepper(L("字号：{0} pt" ,Int(prefs.terminalSize)),value:$prefs.terminalSize,in:8...28)
                         Text(L("user@server ~ % ls -la\nDocuments  Downloads  README.md\n连接成功 · UTF-8"))
                             .font(.custom(prefs.terminalFont == "System" ? "Menlo" : prefs.terminalFont,size:prefs.terminalSize))
@@ -141,6 +141,7 @@ struct PreferencesView: View {
             }.frame(width:530).clipped()
         }.frame(width:sidebarWidth + 531,height:620).background(Chrome.background).foregroundStyle(Chrome.primary)
         .tint(Chrome.mint).preferredColorScheme(prefs.scheme)
+        .background(SettingsWindowShortcuts())
         .onAppear {
             syncPassword=Vault.store.password ?? "";syncConfirm=syncPassword;rememberPassword=Vault.store.remembersPassword
             if let data=try? Vault.read("sync-provider.v1"),String(data:data,encoding:.utf8)=="onedrive" {syncProvider="onedrive"}

@@ -485,4 +485,5 @@ internal val englishCatalog = mapOf(
         "配色" to "Color theme",
         "亮色" to "Light",
         "暗色" to "Dark",
+        "回车" to "Enter",
 )

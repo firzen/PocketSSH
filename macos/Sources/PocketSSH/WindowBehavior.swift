@@ -46,3 +46,33 @@ final class SessionShortcutAnchor: NSView {
     }
     deinit { stopMonitoring() }
 }
+
+/// Keep Escape available when settings controls do not participate in SwiftUI focus.
+struct SettingsWindowShortcuts: NSViewRepresentable {
+    func makeNSView(context: Context) -> SettingsShortcutAnchor { SettingsShortcutAnchor() }
+    func updateNSView(_ view: SettingsShortcutAnchor, context: Context) {}
+    static func dismantleNSView(_ view: SettingsShortcutAnchor, coordinator: ()) { view.stopMonitoring() }
+}
+final class SettingsShortcutAnchor: NSView {
+    private var monitor: Any?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stopMonitoring()
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
+            guard let self, self.handle(event) else { return event }
+            return nil
+        }
+    }
+    func handle(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command,.control,.option,.shift])
+        guard event.keyCode == 53, flags.isEmpty, let window, event.window === window,
+              window.attachedSheet == nil, NSApplication.shared.modalWindow == nil else { return false }
+        window.performClose(nil)
+        return true
+    }
+    func stopMonitoring() {
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+    }
+    deinit { stopMonitoring() }
+}

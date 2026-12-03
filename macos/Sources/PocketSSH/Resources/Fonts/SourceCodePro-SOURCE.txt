@@ -1,0 +1,6 @@
+Source Code Pro — Adobe
+Source: https://github.com/adobe-fonts/source-code-pro/tree/release
+License: SIL Open Font License 1.1 (SourceCodePro-LICENSE.md)
+
+74bd80d3e42a08517cd7e1108ba3d86f2da29ac0f3065be95e0357956ab9db37  SourceCodePro-Regular.ttf
+b2095e0d657e6d28dc32444a9dacabab0c9241d0bf39d96371756cc9bdbc3a5f  SourceCodePro-Bold.ttf

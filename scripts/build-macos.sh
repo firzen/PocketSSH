@@ -22,6 +22,7 @@ if [ "$build_arch" != "$(uname -m)" ]; then app_path="build/macos-$build_arch/Po
 mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
 cp macos/Assets/AppIcon.icns "$app_path/Contents/Resources/AppIcon.icns"
 cp "$binary_dir/PocketSSH" "$app_path/Contents/MacOS/PocketSSH"
+cp -R "$binary_dir/PocketSSH_PocketSSH.bundle" "$app_path/Contents/Resources/"
 cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -35,8 +36,8 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
 <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string><string>zh-Hant</string></array>
 <key>CFBundleName</key><string>PocketSSH</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.4</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.3.5</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>

@@ -5,7 +5,7 @@ let coreArchive = ProcessInfo.processInfo.environment["POCKETSSH_CORE_ARCHIVE"] 
     .deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("target/release/libpocketssh_core.a").path
 let package = Package(name: "PocketSSH", platforms: [.macOS(.v14)], targets: [
-    .executableTarget(name: "PocketSSH", linkerSettings: [
+    .executableTarget(name: "PocketSSH", resources: [.copy("Resources/Fonts")], linkerSettings: [
         .unsafeFlags([coreArchive]),
         .linkedFramework("Security"), .linkedFramework("SystemConfiguration"), .linkedLibrary("resolv")
     ])

@@ -501,7 +501,7 @@ fn startup(header: &[u8]) -> Option<&'static str> {
         return None;
     }
     let mut bytes = [0u8; 7];
-    for (i, pair) in header[4..].chunks_exact(2).enumerate() {
+    for (i, pair) in header[4..].as_chunks::<2>().0.iter().enumerate() {
         bytes[i] =
             (pair[0] as char).to_digit(16)? as u8 * 16 + (pair[1] as char).to_digit(16)? as u8;
     }

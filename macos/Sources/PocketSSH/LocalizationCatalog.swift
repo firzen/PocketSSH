@@ -483,4 +483,5 @@ let englishCatalog: [String: String] = [
         "配色": "Color theme",
         "亮色": "Light",
         "暗色": "Dark",
+        "回车": "Enter",
 ]

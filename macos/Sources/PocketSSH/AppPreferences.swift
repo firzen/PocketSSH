@@ -16,7 +16,11 @@ final class AppPreferences: ObservableObject {
         language = defaults.string(forKey:"language") ?? "system"
         interfaceSize = defaults.object(forKey:"interfaceSize") as? Double ?? 0
         terminalSize = defaults.object(forKey:"terminalSize") as? Double ?? 14
-        terminalFont = defaults.string(forKey:"terminalFont") ?? "System"
+        let savedFont = defaults.string(forKey:"terminalFont")
+        let migrateDefault = !defaults.bool(forKey:"sourceCodeProDefaultApplied") && savedFont == "System"
+        terminalFont = migrateDefault ? "SourceCodePro-Regular" : savedFont ?? "SourceCodePro-Regular"
+        defaults.set(terminalFont,forKey:"terminalFont")
+        defaults.set(true,forKey:"sourceCodeProDefaultApplied")
     }
     var locale: Locale {
         Locale(identifier: language == "zh" ? "zh-Hans" : language == "en" ? "en" : Locale.preferredLanguages.first ?? "en")
@@ -26,5 +30,5 @@ final class AppPreferences: ObservableObject {
     var terminalBackground: Int { isLight ? 0xfafbf7 : 0x121920 }
     var terminalForeground: Int { isLight ? 0x202326 : 0xe5e5e5 }
     func apply() { NSApp.appearance = NSAppearance(named:isLight ? .aqua : .darkAqua) }
-    func resetTerminal() { terminalSize = 14; terminalFont = "System" }
+    func resetTerminal() { terminalSize = 14; terminalFont = "SourceCodePro-Regular" }
 }

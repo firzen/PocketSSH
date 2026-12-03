@@ -3,11 +3,11 @@
 </p>
 
 <h1 align="center">PocketSSH</h1>
-<p align="center"><strong>A native SSH client for macOS and Android.</strong><br />Organize hosts, switch between sessions, and sync encrypted connection data using your own cloud storage.</p>
+<p align="center"><strong>A native SSH client for macOS and Android, with an initial Windows client.</strong><br />Organize hosts, switch between sessions, and sync encrypted connection data using your own cloud storage.</p>
 
 **Keep your servers in one workspace.** PocketSSH combines grouped hosts, tabbed terminals, and encrypted sync across Mac and Android devices. Its visual design takes inspiration from Termius, with session organization and keyboard behavior inspired by SecureCRT.
 
-Built with a **shared Rust core and native SwiftUI and Kotlin interfaces**. The app is under active development and can be built locally. macOS builds use ad-hoc signing; Android builds use a debug signature.
+Built with a **shared Rust core and native SwiftUI, Kotlin, and WPF interfaces**. The app is under active development and can be built locally. macOS builds use ad-hoc signing; Android builds use a debug signature.
 
 ## Downloads
 
@@ -17,6 +17,14 @@ Download the latest build from [GitHub Releases](https://github.com/firzen/Pocke
 - **Android 8+:** ARM64 APK using a debug signing certificate. Updates require the same package name and signing certificate; do not uninstall to work around a signature mismatch.
 - **Windows x64:** initial unsigned WPF client with a self-contained .NET runtime. Extract the entire ZIP and run `PocketSSH.exe`. Feature limitations are listed below.
 - Verify downloads against the release's `SHA256SUMS.txt`.
+
+## Screenshots
+
+Actual macOS settings windows, captured from the running native app. The terminal text is the built-in font preview, not a live SSH session.
+
+| Appearance | Terminal font |
+| --- | --- |
+| ![macOS appearance settings](docs/screenshots/macos-appearance-settings.png) | ![macOS terminal settings with Source Code Pro](docs/screenshots/macos-terminal-settings.png) |
 
 ## From saved hosts to a terminal
 
@@ -35,9 +43,11 @@ On macOS, resize the sidebar, expand groups, search hosts, double-click to conne
 - **Authentication:** passwords, private keys, and passphrase-protected keys. Supported key formats and algorithms depend on the underlying SSH library.
 - **Terminal interaction:** arrow and control keys, alternate screen, bracketed paste, PTY resizing, and up to 5,000 lines of scrollback.
 - **macOS selection:** drag to select text and copy across lines, including wide characters; use ⌘V to paste.
-- **macOS keyboard behavior:** the terminal gains focus after connecting. ⌘W closes the current session, with confirmation for active connections. Reopen a closed window from the Dock.
-- **Appearance:** choose Light or Dark on macOS and Android; the choice is saved locally and also applies to the terminal. Adjust interface and terminal text sizes on macOS, and choose a terminal font. Android includes Noto Sans Mono CJK SC and adjustable terminal text size.
+- **macOS keyboard behavior:** the terminal gains focus after connecting. ⌘W closes the current session, with confirmation for active connections. Reopen a closed window from the Dock. Press Esc to close Settings.
+- **Appearance:** choose Light or Dark on macOS and Android; the choice is saved locally and also applies to the terminal. Adjust interface and terminal text sizes on macOS, and choose a terminal font. Source Code Pro is bundled and selected by default on both platforms. Android also offers Noto Sans Mono CJK SC, system monospace, and adjustable terminal text size.
 - **Languages:** English and Simplified Chinese. The default language follows the system automatically on first launch. Choose System default, English, or Simplified Chinese in macOS Settings → Appearance or Android Settings → Language; the choice is saved locally and takes effect immediately without disconnecting SSH sessions. Chinese language preferences use Chinese; other languages fall back to English. Host names, custom groups, credentials, and server output are never translated.
+
+Android’s terminal shortcut row includes Esc, Tab, Ctrl-C, the Ctrl-A then D sequence, Enter, and arrow keys.
 
 ## Drag-and-drop uploads on macOS
 

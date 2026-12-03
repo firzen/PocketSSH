@@ -48,6 +48,15 @@ private func require(_ value: Bool, _ message: String) throws {
         try require(!anchor.handle(event()),"Sheet shortcut was intercepted")
         try require(!anchor.handle(event("\t",.control,keyCode:48)),"Sheet tab shortcut was intercepted")
         window.testSheet = nil
+        let settings = SettingsShortcutAnchor(frame:.zero)
+        window.contentView = settings
+        try require(settings.handle(event("\u{1b}",[],keyCode:53)),"Settings Escape was not handled")
+        try require(window.closeCount == 2,"Settings Escape did not close its window")
+        try require(!settings.handle(event("\u{1b}",.command,keyCode:53)),"Modified Escape was intercepted")
+        window.testSheet = NSWindow(contentRect:.zero,styleMask:[],backing:.buffered,defer:false)
+        try require(!settings.handle(event("\u{1b}",[],keyCode:53)),"Settings Escape intercepted a sheet")
+        window.testSheet = nil
+        settings.stopMonitoring()
         var reopened = 0
         MainWindowActions.reopen = { reopened += 1 }
         MainWindowActions.restoreIfNeeded(hasVisibleWindows:true)

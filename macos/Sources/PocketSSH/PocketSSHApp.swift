@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import CryptoKit
+import CoreText
 
 @MainActor final class SessionModel: ObservableObject, Identifiable {
     let id = UUID(); let host: Host; let handle: UInt64
@@ -267,7 +268,6 @@ struct SessionPanel: View {
 }
 struct SyncSheet: View {
     @Environment(\.locale) private var uiLocale
-    @Environment(\.dismiss) var dismiss
     @ObservedObject var workspace: WorkspaceModel
     @State private var config = S3Settings()
     @Binding var password: String
@@ -337,8 +337,6 @@ struct SyncSheet: View {
         Divider()
 
             HStack {
-                Button(L("关闭")) { dismiss() }
-                    .buttonStyle(.bordered).disabled(busy)
                 Spacer()
                 Button { run(test:true) } label: { actionLabel(L("测试连接"),loading:busy && testing) }
                     .buttonStyle(.bordered).disabled(busy)
@@ -417,6 +415,15 @@ private struct SyncField<Content:View>:View {
     }
 }
 @main struct PocketSSHApp: App {
+    init() {
+        let fontBundle = Bundle.main.url(forResource:"PocketSSH_PocketSSH",withExtension:"bundle")
+            .flatMap { Bundle(url:$0) } ?? Bundle.module
+        for name in ["SourceCodePro-Regular", "SourceCodePro-Bold"] {
+            if let url = fontBundle.url(forResource:name,withExtension:"ttf",subdirectory:"Fonts") {
+                CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil)
+            }
+        }
+    }
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @ObservedObject private var prefs = AppPreferences.shared
     var body: some Scene {
