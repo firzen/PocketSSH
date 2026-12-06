@@ -108,6 +108,7 @@ struct Workspace: View {
             .background(selectedHost == host.id ? Chrome.mint.opacity(0.16) : .clear,in:RoundedRectangle(cornerRadius:10))
             .contentShape(RoundedRectangle(cornerRadius:10)).id(host.id)
             .help(L("{0}@{1}:{2} · 双击连接" ,host.user,host.address,host.port))
+            .overlay(RoundedRectangle(cornerRadius:10).stroke(treeFocused && selectedHost == host.id ? Chrome.mint : .clear,lineWidth:2))
             .accessibilityAddTraits(selectedHost == host.id ? [.isSelected] : [])
             .onTapGesture(count:2) { openHost(host) }
             .simultaneousGesture(TapGesture().onEnded { selectHost(host) })
@@ -185,14 +186,23 @@ struct Workspace: View {
             if model.tabs.isEmpty {
                 Label(L("会话"),systemImage:"terminal").foregroundStyle(Chrome.secondary)
             } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing:8) {
-                        ForEach(model.tabs) { tab in
-                            SessionTab(session:tab,selected:model.selected == tab.id,select: {
-                                model.selected = tab.id; focusTerminal()
-                            },close: { model.close(tab) })
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing:8) {
+                            ForEach(model.tabs) { tab in
+                                SessionTab(session:tab,selected:model.selected == tab.id,select: {
+                                    model.selected = tab.id; focusTerminal()
+                                },close: { model.close(tab) }).id(tab.id)
+                            }
                         }
                     }
+                    .onChange(of:model.selected) { _,id in
+                        if let id { proxy.scrollTo(id,anchor:.center) }
+                    }
+                    .onChange(of:model.tabs.count) { _,_ in
+                        if let id = model.selected { proxy.scrollTo(id,anchor:.center) }
+                    }
+                    .onAppear { if let id = model.selected { proxy.scrollTo(id,anchor:.center) } }
                 }
             }
             Spacer(minLength:0)
@@ -239,7 +249,10 @@ struct Workspace: View {
                 ConnectSheet(host:host) { h,c,s,r in model.connect(h,credential:c,save:s,remember:r) }.preferredColorScheme(prefs.scheme)
             }
             .alert("PocketSSH",isPresented:Binding(get:{ !model.message.isEmpty },set:{ if !$0 { model.message = "" } })) {
-                Button(L("确定")) { model.message = ""; focusTerminal() }
+                if let host = model.failedConnection {
+                    Button(L("编辑连接…")) { model.message = ""; model.failedConnection = nil; connecting = host }
+                }
+                Button(L("确定")) { model.message = ""; model.failedConnection = nil; focusTerminal() }
             } message: { Text(Localization.message(model.message)) }
             .onChange(of:model.selected) { _,_ in focusTerminal() }
             .onChange(of:model.tabs.count) { _,count in if count == 0 { focusTerminal() } }
@@ -258,7 +271,7 @@ struct SessionTab:View {
     let selected:Bool;let select:()->Void;let close:()->Void
     var body:some View {
         let _ = uiLocale
-        HStack(spacing:9) {Button(action:select){HStack(spacing:7){Text(session.host.name).lineLimit(1)}};Button(action:close){Image(systemName:"xmark").font(.system(size:9))}.help(L("关闭会话"))}.buttonStyle(.plain).font(.system(size:14 + prefs.interfaceSize)).padding(.horizontal,16).frame(height:38).background(selected ? Chrome.mint.opacity(0.16) : Chrome.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:7)).overlay(alignment:.bottom){if selected {Rectangle().fill(Chrome.mint).frame(height:2).padding(.horizontal,10)}}
+        HStack(spacing:9) {Button(action:select){HStack(spacing:7){SessionStatusMark(session:session);Text(session.host.name).lineLimit(1).help("\(session.host.name) · \(session.host.user)@\(session.host.address):\(session.host.port)")}};Button(action:close){Image(systemName:"xmark").font(.system(size:9)).frame(width:24,height:28).contentShape(Rectangle())}.help(L("关闭会话")).accessibilityLabel(L("关闭 {0} 会话",session.host.name))}.buttonStyle(.plain).font(.system(size:14 + prefs.interfaceSize)).padding(.horizontal,16).frame(height:38).background(selected ? Chrome.mint.opacity(0.16) : Chrome.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:7)).overlay(alignment:.bottom){if selected {Rectangle().fill(Chrome.mint).frame(height:2).padding(.horizontal,10)}}
     }
 }
 

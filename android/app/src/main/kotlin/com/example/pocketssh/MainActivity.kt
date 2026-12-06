@@ -153,8 +153,8 @@ class MainActivity : Activity() {
     private fun notice(text:String) { if(!destroyed) Toast.makeText(this,Localization.message(text),Toast.LENGTH_LONG).show() }
     private fun button(label:String,action:()->Unit) = Button(this).apply {
         text=label;setTag(R.id.preference_base_size,12f);textSize=12f*interfaceScale;isAllCaps=false;setTextColor(mint);minWidth=0;minimumWidth=0;stateListAnimator=null;elevation=0f
-        background=surface(panel);setPadding(dp(12),dp(6),dp(12),dp(6))
-        layoutParams=LinearLayout.LayoutParams(-2,dp(44)).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
+        background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf((mint and 0x00FFFFFF) or 0x33000000),surface(panel),null);setPadding(dp(12),dp(6),dp(12),dp(6))
+        layoutParams=LinearLayout.LayoutParams(-2,dp(48)).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
         setOnClickListener { action() }
     }
     private fun iconButton(title:String,icon:Int,action:()->Unit) = button(title,action).apply {
@@ -200,8 +200,8 @@ class MainActivity : Activity() {
     private fun pageHeading(title:String) = LinearLayout(this).apply {
         gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(20),dp(12),dp(20),dp(16))
         addView(label(title,28f).apply {setTypeface(null,Typeface.BOLD);setPadding(0,0,0,0)},LinearLayout.LayoutParams(0,dp(48),1f))
-        addView(roundIcon(L("设置"),R.drawable.ic_settings) {settingsDialog()},LinearLayout.LayoutParams(dp(44),dp(44)).apply {rightMargin=dp(10)})
-        addView(roundIcon(L("新建连接"),R.drawable.ic_add,true) {connectDialog(null,null)},LinearLayout.LayoutParams(dp(44),dp(44)))
+        addView(roundIcon(L("设置"),R.drawable.ic_settings) {settingsDialog()},LinearLayout.LayoutParams(dp(48),dp(48)).apply {rightMargin=dp(10)})
+        addView(roundIcon(L("新建连接"),R.drawable.ic_add,true) {connectDialog(null,null)},LinearLayout.LayoutParams(dp(48),dp(48)))
     }
     private fun renderHosts() {
         hostPane.removeAllViews()
@@ -237,6 +237,11 @@ class MainActivity : Activity() {
                     if(sessions.any { !it.closed && !it.frame.optBoolean("ended") && it.frame.optString("status")=="已连接" && it.host.optString("id")==host.optString("id") }) {
                         row.addView(View(this).apply {background=surface(mint,4);contentDescription=L("已连接")},LinearLayout.LayoutParams(dp(8),dp(8)).apply {leftMargin=dp(8)})
                     } else row.addView(ImageView(this).apply {setImageResource(R.drawable.ic_chevron);setColorFilter(secondary);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(18),dp(18)).apply {leftMargin=dp(10)})
+                    row.addView(button("⋮") {
+                        android.widget.PopupMenu(this,row).apply {
+                            menu.add(L("编辑连接…")).setOnMenuItemClickListener { connectDialog(host,index);true }
+                        }.show()
+                    }.apply { contentDescription=L("编辑连接…") })
                     row.setOnClickListener { openHost(host,index) }
                     row.setOnLongClickListener { connectDialog(host,index);true }
                     list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
@@ -364,7 +369,19 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener { keyImportTarget=null;password.text.clear();pem.text.clear();passphrase.text.clear() }
         dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val number=port.text.toString().toIntOrNull()
-            if(address.text.isBlank()||user.text.isBlank()||number==null||number !in 1..65535||(keyMode.isChecked&&pem.text.isBlank())) { notice(L("请输入主机、用户名、有效端口及认证资料"));return@setOnClickListener }
+            listOf(address,user,port,pem).forEach { it.error=null }
+            val invalid=when {
+                address.text.isBlank() -> address to L("请输入主机地址")
+                user.text.isBlank() -> user to L("请输入用户名")
+                number==null || number !in 1..65535 -> port to L("端口必须为 1–65535")
+                keyMode.isChecked && pem.text.isBlank() -> pem to L("请输入或导入私钥")
+                else -> null
+            }
+            if(invalid!=null) {
+                invalid.first.error=invalid.second;invalid.first.requestFocus()
+                invalid.first.post { invalid.first.requestRectangleOnScreen(android.graphics.Rect(0,0,invalid.first.width,invalid.first.height),false) }
+                return@setOnClickListener
+            }
             val host=JSONObject().put("name",name.text.toString().trim().ifBlank { address.text.toString().trim() }).put("address",address.text.toString().trim()).put("user",user.text.toString().trim()).put("port",number).put("group",group.text.toString().trim().ifBlank { "未分组" })
             val secret=JSONObject().put("password",if(keyMode.isChecked) "" else password.text.toString()).put("pem",if(keyMode.isChecked) pem.text.toString() else "").put("passphrase",if(keyMode.isChecked) passphrase.text.toString() else "")
             try {
@@ -385,12 +402,17 @@ class MainActivity : Activity() {
             else -> "◌"
         }
     }
+    private lateinit var sessionFailure:TextView
     private lateinit var sessionAction:Button
     private fun updateConnectionBar(session:Session) {
         val state=if(session.closed) "已断开" else session.frame.optString("status","连接中")
         status.text="${sessionMark(session)}  ${Localization.message(state)}"
         status.setTextColor(if(state=="已连接") mint else secondary)
         val ended=session.closed || session.frame.optBoolean("ended")
+        if(::sessionFailure.isInitialized) {
+            sessionFailure.text=Localization.message(state)
+            sessionFailure.visibility=if(ended && !session.closed && state!="已断开") View.VISIBLE else View.GONE
+        }
         sessionAction.text=if(ended) L("重连") else "⋮"
         sessionAction.contentDescription=if(ended) L("重新连接") else L("会话操作")
     }
@@ -408,10 +430,12 @@ class MainActivity : Activity() {
         for(session in sessions) {
             val tab=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL;background=surface(if(selected===session) panel else sidebar).apply { if(selected===session) setStroke(dp(1),mint) } }
             tab.addView(button("${sessionMark(session)} ${session.host.optString("name")}") { showSession(session) }.apply { setTextColor(if(selected===session) mint else secondary) })
-            tab.addView(button("×") { AlertDialog.Builder(this).setTitle(L("关闭会话？")).setMessage(L("连接将断开，远端任务可能中断。")).setNegativeButton(L("取消"),null).setPositiveButton(L("关闭")) { _,_->
-                try { core(request("close",session.handle)) } catch(_:Exception) {}
-                session.closed=true;sessions.remove(session)
+            fun closeTab() {
+                disconnect(session);sessions.remove(session)
                 if(selected===session) { sessions.lastOrNull()?.let { showSession(it) } ?: showHosts() } else rebuildTabs()
+            }
+            tab.addView(button("×") { if(session.closed || session.frame.optBoolean("ended")) closeTab() else AlertDialog.Builder(this).setTitle(L("关闭会话？")).setMessage(L("连接将断开，远端任务可能中断。")).setNegativeButton(L("取消"),null).setPositiveButton(L("关闭")) { _,_->
+                closeTab()
             }.show() }.apply { contentDescription=L("关闭 {0} 会话" ,session.host.optString("name")) })
             tabsRow.addView(tab)
             if(selected===session && displayedSession!==session) tab.post { tab.requestRectangleOnScreen(android.graphics.Rect(0,0,tab.width,tab.height),true) }
@@ -438,6 +462,13 @@ class MainActivity : Activity() {
         connectionBar.addView(sessionAction)
         updateConnectionBar(session)
         content.addView(connectionBar)
+        sessionFailure=label("",14f,primary).apply {
+            setPadding(dp(12),dp(10),dp(12),dp(10));background=surface(panel)
+            setTextIsSelectable(true)
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        content.addView(sessionFailure,LinearLayout.LayoutParams(-1,-2))
+        updateConnectionBar(session)
         terminal=TerminalView(this).apply {
             fontSizeSp=session.fontSizeSp ?: preferences.getFloat("terminalSize",if(resources.configuration.smallestScreenWidthDp<600) 11f else 14f)
             configureStyle(preferences.getString("terminalFont",TerminalFonts.DEFAULT) ?: TerminalFonts.DEFAULT,light)
@@ -449,9 +480,13 @@ class MainActivity : Activity() {
         }
         content.addView(terminal,LinearLayout.LayoutParams(-1,0,1f));terminal.requestFocus()
         val controls=LinearLayout(this)
-        for((label,text) in listOf("Esc" to "\u001b","Tab" to "\t","Ctrl-C" to "\u0003","Ctrl-A,D" to "\u0001d")) controls.addView(button(label) { terminal.input(text,false,false) })
+        for((label,text) in listOf("Esc" to "\u001b","Tab" to "\t","Ctrl-C" to "\u0003","Ctrl-A,D" to "\u0001d")) controls.addView(button(label) { terminal.input(text,false,false) }.apply {
+            contentDescription=when(label) { "Esc" -> L("发送 Escape"); "Tab" -> L("发送 Tab"); "Ctrl-C" -> L("发送 Ctrl-C，中断命令"); else -> L("发送 Ctrl-A 后发送 D") }
+        })
         controls.addView(button("↵") { terminal.input("\r",false,false) }.apply { contentDescription=L("回车") })
-        for((label,key) in listOf("↑" to "up","↓" to "down","←" to "left","→" to "right")) controls.addView(button(label) { terminal.input(key,true,false) })
+        for((label,key) in listOf("↑" to "up","↓" to "down","←" to "left","→" to "right")) controls.addView(button(label) { terminal.input(key,true,false) }.apply {
+            contentDescription=L(when(key) { "up" -> "向上方向键"; "down" -> "向下方向键"; "left" -> "向左方向键"; else -> "向右方向键" })
+        })
         content.addView(HorizontalScrollView(this).apply { addView(controls) })
     }
     private fun disconnect(session:Session) {

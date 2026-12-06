@@ -34,6 +34,7 @@ import CoreText
     @Published var tabs: [SessionModel] = []
     @Published var selected: UUID?
     @Published var message = ""
+    @Published var failedConnection: Host?
     var trusted: [String:String] = [:]
     var loaded = false
     var storageReady = true
@@ -47,6 +48,7 @@ import CoreText
     }
     func persist(_ list: [Host]) throws { guard !AutoSync.shared.busy else { throw CoreFailure(message:L("同步进行中，请稍后保存主机")) }; guard storageReady else { throw CoreFailure(message:L("本机加密资料尚未成功读取，禁止覆盖已有资料")) }; try Vault.save(JSONEncoder().encode(list),account:"hosts.v1") }
     func connect(_ host: Host, credential: Credential, save: Bool, remember: Bool) {
+        failedConnection = nil
         do {
             if save {
                 var saved = host; saved.credential = remember ? credential : nil
@@ -61,7 +63,11 @@ import CoreText
             let response = try Core.call(["op":"connect","connection":connection])
             guard let handle = response["id"] as? UInt64 else { throw CoreFailure(message:L("无法创建 SSH 会话")) }
             let session = SessionModel(host:host,handle:handle); tabs.append(session); selected = session.id
-        } catch { message = error.localizedDescription }
+        } catch {
+            var retryHost = host; retryHost.credential = nil
+            failedConnection = retryHost
+            message = error.localizedDescription
+        }
     }
     func focusSelected() { tabs.first(where: { $0.id == selected })?.focusRequest = UUID() }
     func observeChanges() async {
@@ -139,6 +145,7 @@ struct ConnectSheet: View {
     @Environment(\.dismiss) var dismiss
     @State var host: Host
     var submit: (Host,Credential,Bool,Bool) -> Void
+    @FocusState private var invalidField: String?
     @State private var keyMode = false
     @State private var password = ""
     @State private var pem = ""
@@ -170,11 +177,11 @@ struct ConnectSheet: View {
             SheetHeading(title:L("SSH 连接"),subtitle:L("主机与认证"),symbol:"terminal")
             FieldCaption(L("连接名称")) { TextField(L("例如：生产服务器"),text:$host.name) }
             HStack(spacing:14) {
-                FieldCaption(L("主机地址")) { TextField(L("IP 或域名"),text:$host.address) }
-                FieldCaption(L("端口")) { TextField("22",value:$host.port,format:.number) }.frame(width:80)
+                FieldCaption(L("主机地址")) { TextField(L("IP 或域名"),text:$host.address).focused($invalidField,equals:"address") }
+                FieldCaption(L("端口")) { TextField("22",value:$host.port,format:.number).focused($invalidField,equals:"port") }.frame(width:80)
             }
             HStack(spacing:14) {
-                FieldCaption(L("用户名")) { TextField(L("SSH 用户名"),text:$host.user) }
+                FieldCaption(L("用户名")) { TextField(L("SSH 用户名"),text:$host.user).focused($invalidField,equals:"user") }
                 FieldCaption(L("分组")) { TextField(L("未分组"),text:Binding(get:{host.group == "未分组" ? "" : host.group},set:{host.group = $0.isEmpty ? "未分组" : $0})) }
             }
             Divider().overlay(Chrome.stroke).padding(.vertical,4)
@@ -187,7 +194,7 @@ struct ConnectSheet: View {
                         catch { self.error = L("无法读取私钥文件") }
                     }
                 }}
-                TextEditor(text:$pem).font(.system(.body,design:.monospaced)).frame(height:100)
+                TextEditor(text:$pem).focused($invalidField,equals:"pem").font(.system(.body,design:.monospaced)).frame(height:100)
                 SecureField(L("私钥口令（可留空）"),text:$passphrase)
             } else {
                 FieldCaption(L("认证密码")) {
@@ -205,7 +212,12 @@ struct ConnectSheet: View {
             Toggle(L("在本机加密保存凭据"),isOn:$remember).disabled(!save)
             if !error.isEmpty { Text(Localization.message(error)).foregroundStyle(.red) }
             HStack { Button(L("取消")) { dismiss() }.buttonStyle(AccentButton(primary:false)); Spacer(); Button(L("连接")) {
-                guard !host.address.trimmingCharacters(in:.whitespaces).isEmpty, !host.user.isEmpty, (1...65535).contains(host.port), !keyMode || !pem.isEmpty else { error = L("请输入主机、用户名、有效端口及认证资料"); return }
+                host.address = host.address.trimmingCharacters(in:.whitespacesAndNewlines)
+                host.user = host.user.trimmingCharacters(in:.whitespacesAndNewlines)
+                for (invalid,field,message) in [(host.address.isEmpty,"address","请输入主机地址"),(host.user.isEmpty,"user","请输入用户名"),(!(1...65535).contains(host.port),"port","端口必须为 1–65535"),(keyMode && pem.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,"pem","请输入或导入私钥")] {
+                    if invalid { error = L(message); invalidField = field; return }
+                }
+                error = ""
                 if host.name.isEmpty { host.name = host.address }
                 submit(host,Credential(password:keyMode ? "" : password,pem:keyMode ? pem : "",passphrase:keyMode ? passphrase : ""),save,remember && save)
                 password = "";pem = "";passphrase = "";dismiss()
@@ -247,6 +259,12 @@ struct SessionPanel: View {
                 }
             }.padding(.horizontal,18).frame(height:38).background(Chrome.sidebar)
             Chrome.stroke.frame(height:1)
+            if !session.closed && session.snapshot["ended"] as? Bool == true && session.status != "已断开" {
+                HStack(alignment:.top,spacing:8) {
+                    Image(systemName:"exclamationmark.triangle")
+                    Text(Localization.message(session.status)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+                }.font(.callout).foregroundStyle(Chrome.primary).padding(12).background(Chrome.panel)
+            }
             TerminalView(acceptsFiles:session.status == "已连接" && !session.uploadBusy && !session.uploadSheet && !session.zmodemActive,filesDropped:{ session.acceptFiles($0) },frame:session.snapshot,focusRequest:session.focusRequest,input:{ session.send($0,key:$1,paste:$2) },resize:{ session.resize($0,$1) },scroll:{ _ = try? Core.call(["op":"scroll","id":session.handle,"lines":$0]) })
                 .padding(.horizontal,18).padding(.vertical,10).background(Chrome.terminal)
             ZmodemStatus(session:session)

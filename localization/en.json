@@ -497,5 +497,17 @@
   "正在检查更新…": "Checking for updates…",
   "版本 {0}（构建 {1}）": "Version {0} (build {1})",
   "版本更新": "Software Updates",
-  "无法打开浏览器。": "Unable to open the browser."
+  "无法打开浏览器。": "Unable to open the browser.",
+  "请输入主机地址": "Enter a host address",
+  "请输入用户名": "Enter a username",
+  "端口必须为 1–65535": "Port must be between 1 and 65535",
+  "请输入或导入私钥": "Enter or import a private key",
+  "发送 Escape": "Send Escape",
+  "发送 Tab": "Send Tab",
+  "发送 Ctrl-C，中断命令": "Send Ctrl-C to interrupt the command",
+  "发送 Ctrl-A 后发送 D": "Send Ctrl-A followed by D",
+  "向上方向键": "Up arrow key",
+  "向下方向键": "Down arrow key",
+  "向左方向键": "Left arrow key",
+  "向右方向键": "Right arrow key"
 }
