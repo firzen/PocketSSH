@@ -251,7 +251,7 @@ struct SessionPanel: View {
                         Button(L("断开")) { session.disconnect() }
                         Button(L("重新连接"),action:reconnect)
                         Divider()
-                        ForEach([("Esc","\u{1b}"),("Tab","\t"),("Ctrl-C","\u{3}"),("Ctrl-D","\u{4}")],id:\.0) { item in
+                        ForEach([("Esc","\u{1b}"),("Tab","\t"),("Ctrl-C","\u{3}"),("Ctrl-A, D","\u{1}d")],id:\.0) { item in
                             Button(item.0) { session.send(item.1) }
                         }
                     } label: { Image(systemName:"ellipsis").foregroundStyle(Chrome.secondary) }
