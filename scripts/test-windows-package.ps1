@@ -51,7 +51,7 @@ try {
         Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in @('.NET Runtime','Application Error') } | ForEach-Object { Write-Output $_.Message }
         throw 'About settings window did not appear'
     }
-    foreach ($name in @('PocketSSH', '版本 0.3.7', '检查更新', '查看发布页面')) {
+    foreach ($name in @('PocketSSH', '版本 0.3.8', '检查更新', '查看发布页面')) {
         if ($null -eq $about.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $name))) { throw "About content missing: $name" }
     }
     Write-Output 'PASS: Windows Settings opens About with product, version, update check and releases link'

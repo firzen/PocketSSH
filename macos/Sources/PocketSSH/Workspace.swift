@@ -64,7 +64,7 @@ struct Workspace: View {
         } else { connecting = host }
     }
     private func connectSelected() {
-        if let host = model.hosts.first(where: { $0.id == selectedHost }) { openHost(host) }
+        if let host = visibleHosts.first(where: { $0.id == selectedHost }) { openHost(host) }
     }
     private var visibleHosts: [Host] {
         groups.filter { !query.isEmpty || !collapsedGroups.contains($0) }.flatMap { group in
@@ -74,13 +74,24 @@ struct Workspace: View {
     private func selectHost(_ host: Host) {
         selectedHost = host.id; searchFocused = false; treeFocused = true
     }
-    private func moveHost(_ direction: Int) -> KeyPress.Result {
+    private func moveHost(_ direction: Int, keepSearchFocus: Bool = false) -> KeyPress.Result {
         let hosts = visibleHosts
-        guard !hosts.isEmpty else { return .ignored }
+        guard !hosts.isEmpty else { return keepSearchFocus ? .handled : .ignored }
         let index = hosts.firstIndex(where: { $0.id == selectedHost })
         let next = index.map { min(hosts.count - 1,max(0,$0 + direction)) } ?? (direction > 0 ? 0 : hosts.count - 1)
-        selectHost(hosts[next])
+        if keepSearchFocus { selectedHost = hosts[next].id }
+        else { selectHost(hosts[next]) }
         return .handled
+    }
+    private var searchHasMarkedText: Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+    }
+    private func updateSearchSelection() {
+        if query.isEmpty, let host = model.hosts.first(where: { $0.id == selectedHost }) {
+            collapsedGroups.remove(host.group)
+        } else {
+            selectedHost = visibleHosts.first?.id
+        }
     }
     private func switchSession(_ direction: Int) {
         let tabs = model.tabs
@@ -147,7 +158,10 @@ struct Workspace: View {
                     guard let host = model.hosts.first(where: { $0.id == selectedHost }) else { return .ignored }
                     collapsedGroups.remove(host.group); return .handled
                 }
-                .onChange(of:selectedHost) { _,id in if treeFocused, let id { proxy.scrollTo(id) } }
+                .onChange(of:selectedHost) { _,id in if treeFocused || searchFocused, let id { proxy.scrollTo(id) } }
+                .onChange(of:visibleHosts.map(\.id)) { _,_ in
+                    if searchFocused, let id = selectedHost { proxy.scrollTo(id) }
+                }
                 .onKeyPress(.return) { connectSelected(); return .handled }
                 .overlay {
                     if filtered.isEmpty {
@@ -167,6 +181,19 @@ struct Workspace: View {
             HStack(spacing:6) {
                 Image(systemName:"magnifyingglass").foregroundStyle(Chrome.secondary)
                 TextField(L("搜索主机或分组"),text:$query).textFieldStyle(.plain).focused($searchFocused)
+                    .onChange(of:query) { _,_ in updateSearchSelection() }
+                    .onKeyPress(.upArrow,phases:[.down,.repeat]) { _ in
+                        guard !searchHasMarkedText else { return .ignored }
+                        return moveHost(-1,keepSearchFocus:true)
+                    }
+                    .onKeyPress(.downArrow,phases:[.down,.repeat]) { _ in
+                        guard !searchHasMarkedText else { return .ignored }
+                        return moveHost(1,keepSearchFocus:true)
+                    }
+                    .onKeyPress(.return) {
+                        guard !searchHasMarkedText else { return .ignored }
+                        connectSelected(); return .handled
+                    }
                 if !query.isEmpty { Button { query = "" } label: { Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain) }
             }.font(.system(size:12 + prefs.interfaceSize)).padding(.horizontal,12).frame(height:38).background(Chrome.background,in:RoundedRectangle(cornerRadius:10)).overlay(RoundedRectangle(cornerRadius:10).stroke(Chrome.stroke,lineWidth:1)).padding(.horizontal,16).padding(.bottom,8)
             hostTree
