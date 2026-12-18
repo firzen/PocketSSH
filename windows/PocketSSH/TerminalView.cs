@@ -40,12 +40,12 @@ internal sealed class TerminalView : FrameworkElement
         {
             e.Handled = true;
             if (!Clipboard.ContainsText()) return;
-            var text = Clipboard.GetText();
-            if ((text.Contains('\n') || text.Contains('\r')) &&
+            var clipboardText = Clipboard.GetText();
+            if ((clipboardText.Contains('\n') || clipboardText.Contains('\r')) &&
                 MessageBox.Show(Window.GetWindow(this), "粘贴内容包含换行，可能直接执行命令。继续粘贴？\n\n" +
-                    (text.Length > 400 ? text[..400] + "…" : text), "PocketSSH",
+                    (clipboardText.Length > 400 ? clipboardText[..400] + "…" : clipboardText), "PocketSSH",
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            Send(text, paste: true);
+            Send(clipboardText, paste: true);
             return;
         }
         bool application = Frame.ValueKind == JsonValueKind.Object && Frame.GetProperty("applicationCursor").GetBoolean();
