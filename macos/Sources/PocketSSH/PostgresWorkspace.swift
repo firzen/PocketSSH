@@ -312,14 +312,9 @@ struct PostgresPanel: View {
                     Button(L("运行 SQL"), action: session.runSQL)
                         .keyboardShortcut("r", modifiers: .command)
                         .help(L("运行 SQL") + " (⌘R / ⌘↩)")
-                        .background {
-                            Button("", action: session.runSQL)
-                                .keyboardShortcut(.return, modifiers: .command)
-                                .hidden()
-                        }
                         .disabled(session.closed || session.busy || session.sql.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     Button(L("运行全部")) { session.viewingSQL = true; session.run() }
-                        .keyboardShortcut(.return,modifiers:[.command,.shift])
+                        .help(L("运行全部") + " (⌘⇧↩)")
                         .disabled(session.closed || session.busy || session.sql.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
                 Button(L("导出 CSV")) { session.export() }.disabled(session.columns.isEmpty || session.busy || session.resultUnavailable)
@@ -526,6 +521,7 @@ private struct PostgresSQLEditor: NSViewRepresentable {
         }
 
         override func keyDown(with event:NSEvent) {
+            if runShortcut(event) { return }
             if !suggestions.isEmpty && !hasMarkedText() {
                 switch event.keyCode {
                 case 125,126:
@@ -560,14 +556,26 @@ private struct PostgresSQLEditor: NSViewRepresentable {
             super.viewWillMove(toWindow:newWindow)
         }
 
-        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        private func runShortcut(_ event: NSEvent) -> Bool {
             let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
-            if modifiers == .command, event.charactersIgnoringModifiers == "r" || event.keyCode == 36 {
+            let enter = event.keyCode == 36 || event.keyCode == 76
+            if (modifiers == .command && (enter || event.charactersIgnoringModifiers == "r")) ||
+                (enter && modifiers == [.command, .shift]) {
                 dismissSuggestions()
-                MainActor.assumeIsolated { session?.runSQL() }
+                MainActor.assumeIsolated {
+                    if modifiers.contains(.shift), let session, session.viewingSQL {
+                        session.run()
+                    } else {
+                        session?.runSQL()
+                    }
+                }
                 return true
             }
-            return super.performKeyEquivalent(with:event)
+            return false
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            runShortcut(event) || super.performKeyEquivalent(with:event)
         }
 
         override var rangeForUserCompletion: NSRange {
