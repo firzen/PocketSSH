@@ -6,6 +6,7 @@ import Combine
     @Published private(set) var busy = false
     @Published private(set) var revision = 0
     @Published private(set) var status = ""
+    @Published private(set) var failed = false
     private var started = false
     private let successNotice: @MainActor () -> Void
     private let vault: LocalVault
@@ -15,6 +16,16 @@ import Combine
              try await Task.detached(priority:.utility) { try Core.call(request) }.value
          }) { self.vault = vault; self.transport = transport; self.successNotice = successNotice }
 
+    private func profilePayload() throws -> [[String:Any]] {
+        guard let data = try vault.read(PostgresProfile.vaultAccount) else { return [] }
+        return try JSONSerialization.jsonObject(with:data) as? [[String:Any]] ?? []
+    }
+    private func profileUpdates(_ result:[String:Any], baseline:String) throws -> [String:Data] {
+        guard let profiles = result["postgres"] as? [[String:Any]] else { return [:] }
+        let data = try JSONSerialization.data(withJSONObject:profiles)
+        _ = try PostgresProfile.decode(data)
+        return [PostgresProfile.vaultAccount:data,baseline:data]
+    }
     func perform(config:S3Settings,password:String,remember:Bool,
                  test:Bool = false,rebuild:Bool = false) async throws {
         guard !busy else { throw CoreFailure(message:L("同步正在进行，请稍后重试")) }
@@ -24,20 +35,25 @@ import Combine
         var request: [String:Any] = ["op":test ? "s3_test" : (rebuild ? "sync_rebuild" : "sync"),
             "confirmed":rebuild,"config":config.json,"password":password,
             "hosts":hosts.map(\.json)]
+        request["postgres"] = try profilePayload()
         let configData = try JSONEncoder().encode(config)
         if !rebuild, let previous = try vault.read("autosync.v1"),
            let previousConfig = try JSONSerialization.jsonObject(with:previous) as? NSDictionary,
            previousConfig.isEqual(to:config.json),
            let baseline = try vault.read("sync-baseline.v1") {
             request["baseline"] = try JSONSerialization.jsonObject(with:baseline)
+            if let data = try vault.read("postgres-s3-baseline.v1") {
+                request["postgres_baseline"] = try JSONSerialization.jsonObject(with:data)
+            }
         }
         let result = try await transport(request)
         if test { try vault.save(configData,account:"s3.v1"); return }
         guard let raw = result["hosts"] as? [[String:Any]] else { throw CoreFailure(message:L("同步结果缺少主机资料")) }
         let merged = try JSONDecoder().decode([Host].self,from:JSONSerialization.data(withJSONObject:raw))
-        try vault.commit(["hosts.v1":try JSONEncoder().encode(merged),"s3.v1":configData,
-                               "autosync.v1":configData,"sync-provider.v1":Data("s3".utf8),"sync-baseline.v1":try JSONEncoder().encode(merged)],password:password,remember:remember)
-        status = L("同步完成")
+        let updates = ["hosts.v1":try JSONEncoder().encode(merged),"s3.v1":configData,
+                               "autosync.v1":configData,"sync-provider.v1":Data("s3".utf8),"sync-baseline.v1":try JSONEncoder().encode(merged)]
+        try vault.commit(updates.merging(try profileUpdates(result,baseline:"postgres-s3-baseline.v1")) { _,new in new },password:password,remember:remember)
+        failed = false; status = L("同步完成")
         revision += 1
         successNotice()
     }
@@ -62,21 +78,28 @@ import Combine
         let hosts=try vault.read("hosts.v1").map {try JSONDecoder().decode([Host].self,from:$0)} ?? []
         var request:[String:Any] = ["op":test ? "onedrive_test" : (rebuild ? "onedrive_rebuild" : "onedrive_sync"),
                                    "access_token":access,"target":target,"hosts":hosts.map(\.json),"password":password,"confirmed":rebuild]
-        if !rebuild && saved["target"] as? String == target {request["baseline"]=saved["baseline"]}
+        request["postgres"] = try profilePayload()
+        if !rebuild && saved["target"] as? String == target {
+            request["baseline"] = saved["baseline"]
+            if let data = try vault.read("postgres-onedrive-baseline.v1") {
+                request["postgres_baseline"] = try JSONSerialization.jsonObject(with:data)
+            }
+        }
         let result=try await transport(request)
         if test {return}
         guard let raw=result["hosts"] as? [[String:Any]] else {throw CoreFailure(message:L("同步结果缺少主机资料"))}
         let merged=try JSONDecoder().decode([Host].self,from:JSONSerialization.data(withJSONObject:raw))
-        try vault.commit(["hosts.v1":try JSONEncoder().encode(merged),"sync-provider.v1":Data("onedrive".utf8),
-                          "onedrive-auto.v1":try JSONSerialization.data(withJSONObject:["target":target,"baseline":raw])],password:password,remember:remember)
-        status=L("同步完成");revision += 1;successNotice()
+        let updates = ["hosts.v1":try JSONEncoder().encode(merged),"sync-provider.v1":Data("onedrive".utf8),
+                          "onedrive-auto.v1":try JSONSerialization.data(withJSONObject:["target":target,"baseline":raw])]
+        try vault.commit(updates.merging(try profileUpdates(result,baseline:"postgres-onedrive-baseline.v1")) { _,new in new },password:password,remember:remember)
+        failed = false; status=L("同步完成");revision += 1;successNotice()
     }
     func startIfNeeded() {
         guard !started else { return }
         started = true
         Task {
             do { try await automatic(reason:"启动") }
-            catch { status = L("启动同步失败：") + error.localizedDescription }
+            catch { failed = true; status = L("启动同步失败：") + error.localizedDescription }
         }
     }
     func automatic(reason:String) async throws {
@@ -87,7 +110,7 @@ import Combine
             guard let password=vault.password else {return}
             status=L("{0}同步中…",L(reason))
             do {try await performOneDrive(password:password,remember:vault.remembersPassword,automatic:true);status=L("{0}同步完成",L(reason))}
-            catch {status=L("{0}同步失败：{1}",L(reason),error.localizedDescription);throw error}
+            catch {failed = true; status=L("{0}同步失败：{1}",L(reason),error.localizedDescription);throw error}
             return
         }
         guard let data = try vault.read("autosync.v1"), let password = vault.password else { return }
@@ -95,8 +118,8 @@ import Combine
         status = L("{0}同步中…",L(reason))
         do {
             try await perform(config:config,password:password,remember:vault.remembersPassword)
-            status = L("{0}同步完成",L(reason))
-        } catch { status = L("{0}同步失败：{1}",L(reason),error.localizedDescription); throw error }
+            failed = false; status = L("{0}同步完成",L(reason))
+        } catch { failed = true; status = L("{0}同步失败：{1}",L(reason),error.localizedDescription); throw error }
     }
     var canSyncOnExit: Bool { vault.password != nil }
 }

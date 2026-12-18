@@ -1,0 +1,608 @@
+use futures_util::TryStreamExt;
+use serde_json::{json, Value};
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use sqlx::{Column, ConnectOptions, Connection, PgConnection, Row, TypeInfo, ValueRef};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+type Session = Arc<DatabaseSession>;
+struct DatabaseSession {
+    connection: tokio::sync::Mutex<PgConnection>,
+    options: PgConnectOptions,
+    pid: i32,
+    cancel: tokio::sync::Notify,
+    running: std::sync::atomic::AtomicBool,
+    #[cfg(unix)]
+    _tunnel: Option<crate::database_tunnel::Tunnel>,
+}
+struct Running<'a>(&'a DatabaseSession);
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::Release);
+    }
+}
+static SESSIONS: OnceLock<Mutex<HashMap<u64, Session>>> = OnceLock::new();
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+fn sessions() -> &'static Mutex<HashMap<u64, Session>> {
+    SESSIONS.get_or_init(Default::default)
+}
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("database runtime")
+    })
+}
+
+pub fn dispatch(op: &str, request: &Value) -> Result<Value, String> {
+    let id = request["id"].as_u64().unwrap_or_default();
+    match op {
+        "pg_open" => runtime().block_on(open(request)),
+        "pg_close" => {
+            if let Some(session) = sessions().lock().unwrap().remove(&id) {
+                session.cancel.notify_one();
+            }
+            Ok(json!({}))
+        }
+        "pg_cancel" => {
+            let session = sessions()
+                .lock()
+                .unwrap()
+                .get(&id)
+                .cloned()
+                .ok_or("数据库会话已关闭")?;
+            if !session.running.load(Ordering::Acquire) {
+                return Err("没有正在执行的查询".into());
+            }
+            session.cancel.notify_one();
+            Ok(json!({}))
+        }
+        "pg_query" | "pg_objects" | "pg_preview" => {
+            let session = sessions()
+                .lock()
+                .unwrap()
+                .get(&id)
+                .cloned()
+                .ok_or("数据库会话已关闭")?;
+            let sql = if op == "pg_objects" {
+                "SELECT table_schema, table_name, table_type
+                 FROM information_schema.tables
+                 WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                 ORDER BY table_schema, table_name"
+            } else if op == "pg_preview" {
+                ""
+            } else {
+                request["sql"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("请输入 SQL")?
+            };
+            let mut connection = session
+                .connection
+                .try_lock()
+                .map_err(|_| "此会话正在执行查询")?;
+            let running = Running(&session);
+            let result = if op == "pg_preview" {
+                runtime().block_on(cancellable_query(
+                    &session,
+                    preview(&mut connection, request),
+                ))
+            } else {
+                runtime().block_on(cancellable_query(
+                    &session,
+                    query(
+                        &mut connection,
+                        sql,
+                        if op == "pg_objects" { 10_000 } else { 500 },
+                    ),
+                ))
+            };
+            drop(running);
+            match result {
+                Ok(result) => Ok(result),
+                Err(error)
+                    if error.starts_with("PostgreSQL SQLSTATE ")
+                        && !error.starts_with("PostgreSQL SQLSTATE 08") =>
+                {
+                    Err(error)
+                }
+                Err(error)
+                    if op == "pg_preview"
+                        && matches!(
+                            error.as_str(),
+                            "Schema 无效"
+                                | "表名无效"
+                                | "表不存在、没有可读列或列数超过 100"
+                                | "排序列无效"
+                                | "筛选列无效"
+                                | "筛选值无效"
+                                | "数据行已变化，请刷新预览"
+                        ) =>
+                {
+                    Err(error)
+                }
+                Err(error) => {
+                    // Early return can leave unread server responses. Retire this connection
+                    // before another caller can execute work on it.
+                    sessions().lock().unwrap().remove(&id);
+                    Err(error)
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn quote_identifier(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+const ROW_LOCATOR: &str = "t.tableoid::text || '/' || t.ctid::text || '/' || t.xmin::text";
+
+async fn has_row_locator(
+    connection: &mut PgConnection,
+    schema: &str,
+    table: &str,
+) -> Result<bool, String> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','m'))",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| database_error(&error))
+}
+
+async fn preview(connection: &mut PgConnection, request: &Value) -> Result<Value, String> {
+    let schema = request["schema"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Schema 无效")?;
+    let table = request["table"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("表名无效")?;
+    let offset = request["offset"].as_u64().unwrap_or(0).min(1_000_000);
+    let relation = format!("{}.{}", quote_identifier(schema), quote_identifier(table));
+    let fields = sqlx::query_as::<_, (String, String)>(
+        "SELECT a.attname::text, t.typname::text
+         FROM pg_catalog.pg_attribute a
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+         WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
+           AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+         ORDER BY a.attnum LIMIT 101",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|e| database_error(&e))?;
+    if fields.is_empty() || fields.len() > 100 {
+        return Err("表不存在、没有可读列或列数超过 100".into());
+    }
+    if let Some(column) = request["detail_column"].as_str() {
+        let locator = request["locator"]
+            .as_str()
+            .ok_or("数据行已变化，请刷新预览")?;
+        if !fields.iter().any(|(name, _)| name == column) {
+            return Err("筛选列无效".into());
+        }
+        let physical = has_row_locator(connection, schema, table).await?;
+        if !physical {
+            return Err("数据行已变化，请刷新预览".into());
+        }
+        let parts: Vec<_> = locator.split('/').collect();
+        if parts.len() != 3 {
+            return Err("数据行已变化，请刷新预览".into());
+        }
+        let column = quote_identifier(column);
+        let sql = format!(
+            "SELECT left({column}::text, 65537) FROM {relation} AS t
+             WHERE t.ctid = $1::text::tid AND t.tableoid::text = $2 AND t.xmin::text = $3 LIMIT 1"
+        );
+        let value = sqlx::query_scalar::<_, Option<String>>(&sql)
+            .bind(parts[1])
+            .bind(parts[0])
+            .bind(parts[2])
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| database_error(&error))?
+            .ok_or("数据行已变化，请刷新预览")?;
+        let limited = value
+            .as_ref()
+            .is_some_and(|text| text.chars().count() > 65_536);
+        return Ok(
+            json!({"value":value.map(|text| text.chars().take(65_536).collect::<String>()),"limited":limited}),
+        );
+    }
+    let physical = has_row_locator(connection, schema, table).await?;
+    let mut expressions: Vec<_> = fields.iter().map(|(name, kind)| {
+        let quoted = quote_identifier(name);
+        if kind == "bytea" {
+            format!("CASE WHEN {quoted} IS NULL THEN NULL ELSE octet_length({quoted})::text || ' bytes' END AS {quoted}")
+        } else {
+            // At most 512 UTF-8 bytes per column, including four-byte characters.
+            format!("left({quoted}::text, 128) AS {quoted}")
+        }
+    }).collect();
+    if physical {
+        expressions.push(ROW_LOCATOR.to_owned());
+    }
+    let mut clauses = String::new();
+    if let Some(column) = request["filter_column"].as_str().filter(|c| !c.is_empty()) {
+        if !fields.iter().any(|(name, _)| name == column) {
+            return Err("筛选列无效".into());
+        }
+        let value = request["filter_value"].as_str().unwrap_or("");
+        if value.contains('\0') || value.len() > 1024 {
+            return Err("筛选值无效".into());
+        }
+        let escaped = value.replace('\\', "\\\\").replace('\'', "''");
+        clauses.push_str(&format!(
+            " WHERE {}::text = E'{}'",
+            quote_identifier(column),
+            escaped
+        ));
+    }
+    let mut order = sqlx::query_scalar::<_, String>(
+        "SELECT a.attname::text FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(num, position)
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.num
+         WHERE i.indisprimary AND n.nspname = $1 AND c.relname = $2
+           AND k.position <= i.indnkeyatts AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+         ORDER BY k.position",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|e| database_error(&e))?;
+    let mut order_sql = Vec::new();
+    if let Some(column) = request["sort_column"].as_str().filter(|c| !c.is_empty()) {
+        if !fields.iter().any(|(name, _)| name == column) {
+            return Err("排序列无效".into());
+        }
+        order.retain(|name| name != column);
+        let direction = if request["descending"].as_bool() == Some(true) {
+            "DESC"
+        } else {
+            "ASC"
+        };
+        order_sql.push(format!("t.{} {direction}", quote_identifier(column)));
+    }
+    order_sql.extend(
+        order
+            .iter()
+            .map(|name| format!("t.{}", quote_identifier(name))),
+    );
+    if !order_sql.is_empty() {
+        clauses.push_str(&format!(" ORDER BY {}", order_sql.join(",")));
+    }
+    let sql = format!(
+        "SELECT {} FROM {relation} AS t{clauses} LIMIT 21 OFFSET {offset}",
+        expressions.join(",")
+    );
+    let mut result = query(connection, &sql, 20).await?;
+    if physical {
+        if let Some(columns) = result["columns"].as_array_mut() {
+            columns.pop();
+        }
+        let mut locators = Vec::new();
+        if let Some(rows) = result["rows"].as_array_mut() {
+            for row in rows {
+                locators.push(row.as_array_mut().and_then(Vec::pop).unwrap_or(Value::Null));
+            }
+        }
+        result["locators"] = json!(locators);
+    }
+    if result["columns"].as_array().is_some_and(Vec::is_empty) {
+        result["columns"] = json!(fields
+            .iter()
+            .map(|(name, kind)| json!({"name":name,"type":kind}))
+            .collect::<Vec<_>>());
+    }
+    Ok(result)
+}
+
+async fn cancellable_query(
+    session: &DatabaseSession,
+    work: impl std::future::Future<Output = Result<Value, String>>,
+) -> Result<Value, String> {
+    // Consume a notification sent just as the previous query completed.
+    // Drop this waiter before arming the new query's waiter.
+    {
+        tokio::select! { biased; _ = session.cancel.notified() => {}, _ = std::future::ready(()) => {} }
+    }
+    session.running.store(true, Ordering::Release);
+    tokio::pin!(work);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::select! {
+            result = &mut work => result,
+            _ = session.cancel.notified() => {
+                let mut control = PgConnection::connect_with(&session.options).await.map_err(|e| database_error(&e))?;
+                let signaled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+                    .bind(session.pid).fetch_one(&mut control).await.map_err(|e| database_error(&e))?;
+                if !signaled { return Err("服务器拒绝取消请求，连接已关闭".into()); }
+                work.await
+            }
+        }
+    }).await.map_err(|_| "查询超时，连接已关闭".to_string())?
+}
+
+async fn open(request: &Value) -> Result<Value, String> {
+    let field = |key: &str| request[key].as_str().unwrap_or("");
+    let port = request["port"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&n| n != 0)
+        .ok_or("请输入有效端口")?;
+    if ["host", "user", "database"]
+        .iter()
+        .any(|&key| field(key).trim().is_empty())
+    {
+        return Err("请输入主机、用户名和数据库名".into());
+    }
+    let tls = match field("tls") {
+        "disable" => PgSslMode::Disable,
+        "" | "verify-full" => PgSslMode::VerifyFull,
+        _ => return Err("不支持此 TLS 模式".into()),
+    };
+    let mut options = PgConnectOptions::new_without_pgpass()
+        .host(field("host"))
+        .port(port)
+        .username(field("user"))
+        .database(field("database"))
+        .password(field("password"))
+        .ssl_mode(tls)
+        .options([
+            ("statement_timeout", "25000"),
+            (
+                "default_transaction_read_only",
+                if request["writable"].as_bool() == Some(true) {
+                    "off"
+                } else {
+                    "on"
+                },
+            ),
+        ])
+        .disable_statement_logging();
+    if !field("ca").is_empty() {
+        options = options.ssl_root_cert_from_pem(field("ca").as_bytes().to_vec());
+    }
+    #[cfg(unix)]
+    let tunnel = if let Some(ssh) = request.get("ssh") {
+        let config = serde_json::from_value(ssh.clone()).map_err(|_| "SSH 主机资料无效")?;
+        #[cfg(target_os = "android")]
+        let base = std::path::Path::new(field("socket_directory"));
+        #[cfg(not(target_os = "android"))]
+        let base = std::path::Path::new("/tmp");
+        let tunnel = tokio::time::timeout(
+            Duration::from_secs(25),
+            crate::database_tunnel::Tunnel::open(config, field("host").to_owned(), port, base),
+        )
+        .await
+        .map_err(|_| "SSH 隧道连接超时")??;
+        options = options.socket(tunnel.path());
+        Some(tunnel)
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    if request.get("ssh").is_some() {
+        return Err("当前平台暂不支持数据库 SSH 隧道".into());
+    }
+    let mut connection = tokio::time::timeout(
+        Duration::from_secs(15),
+        PgConnection::connect_with(&options),
+    )
+    .await
+    .map_err(|_| "数据库连接超时")?
+    .map_err(|error| {
+        if matches!(&error, sqlx::Error::Tls(reason) if reason.to_string() == "server does not support TLS") {
+            "服务器不支持 TLS".into()
+        } else {
+            database_error(&error)
+        }
+    })?;
+    let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut connection)
+        .await
+        .map_err(|e| database_error(&e))?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    sessions().lock().unwrap().insert(
+        id,
+        Arc::new(DatabaseSession {
+            connection: tokio::sync::Mutex::new(connection),
+            options,
+            pid,
+            cancel: tokio::sync::Notify::new(),
+            running: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(unix)]
+            _tunnel: tunnel,
+        }),
+    );
+    Ok(json!({ "id": id }))
+}
+
+fn database_error(error: &sqlx::Error) -> String {
+    // Server errors can include SQL literals or credentials. Return the SQLSTATE only.
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .map_or_else(
+            || "PostgreSQL 连接或协议错误".into(),
+            |code| format!("PostgreSQL SQLSTATE {code}"),
+        )
+}
+
+async fn query(
+    connection: &mut PgConnection,
+    sql: &str,
+    row_limit: usize,
+) -> Result<Value, String> {
+    let mut stream = sqlx::raw_sql(sql).fetch_many(connection);
+    let mut affected = 0u64;
+    let mut columns = Vec::new();
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    let mut limited = false;
+    let mut mixed = false;
+    while let Some(item) = stream.try_next().await.map_err(|e| database_error(&e))? {
+        let row = match item {
+            sqlx::Either::Left(result) => {
+                if columns.is_empty() {
+                    affected = affected.saturating_add(result.rows_affected());
+                }
+                continue;
+            }
+            sqlx::Either::Right(row) => row,
+        };
+        if limited || mixed {
+            continue;
+        }
+        let shape: Vec<_> = row
+            .columns()
+            .iter()
+            .map(|column| json!({"name":column.name(),"type":column.type_info().name()}))
+            .collect();
+        if rows.is_empty() {
+            columns = shape;
+        } else if columns != shape {
+            mixed = true;
+            continue;
+        }
+        if rows.len() == row_limit {
+            limited = true;
+            continue;
+        }
+        let mut values = Vec::new();
+        for index in 0..row.len() {
+            let value = row.try_get_raw(index).map_err(|e| database_error(&e))?;
+            if value.is_null() {
+                values.push(Value::Null);
+            } else {
+                let text = value.as_str().map_err(|e| e.to_string())?;
+                bytes += text.len();
+                if bytes > 1024 * 1024 {
+                    limited = true;
+                    break;
+                }
+                values.push(json!(text));
+            }
+        }
+        if !limited {
+            rows.push(values);
+        }
+    }
+    Ok(json!({"columns":columns,"rows":rows,"affected":affected,"limited":limited,"mixed":mixed}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated local PostgreSQL instance"]
+    fn postgres_roundtrip_and_result_limit() {
+        let port: u16 = std::env::var("POCKETSSH_TEST_PG_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Ok(path) = std::env::var("POCKETSSH_TEST_PG_CA") {
+            let ca = std::fs::read_to_string(path).unwrap();
+            let verified = dispatch("pg_open",&json!({
+                "host":"localhost","port":port,"user":"p0","database":"postgres","tls":"verify-full","ca":ca
+            })).unwrap();
+            dispatch("pg_close", &verified).unwrap();
+            assert!(dispatch("pg_open",&json!({
+                "host":"127.0.0.1","port":port,"user":"p0","database":"postgres","tls":"verify-full","ca":ca
+            })).is_err());
+        }
+        let connection = dispatch(
+            "pg_open",
+            &json!({
+                "host":"127.0.0.1","port":port,"user":"p0","database":"postgres","tls":"disable"
+            }),
+        )
+        .unwrap();
+        let id = connection["id"].as_u64().unwrap();
+        let result = dispatch("pg_query", &json!({
+            "id":id, "sql":"select 9223372036854775807::bigint as n, null::text as missing, ''::text as empty"
+        })).unwrap();
+        assert_eq!(result["rows"], json!([["9223372036854775807", null, ""]]));
+        assert_eq!(result["columns"][0]["type"], "INT8");
+        let sleeping = std::thread::spawn(move || {
+            dispatch("pg_query", &json!({"id":id,"sql":"SELECT pg_sleep(10)"}))
+        });
+        let start = std::time::Instant::now();
+        let session = sessions().lock().unwrap()[&id].clone();
+        while !session.running.load(Ordering::Acquire) {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        dispatch("pg_cancel", &json!({"id":id})).unwrap();
+        assert_eq!(
+            sleeping.join().unwrap().unwrap_err(),
+            "PostgreSQL SQLSTATE 57014"
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(
+            dispatch("pg_query", &json!({"id":id,"sql":"SELECT 42"})).unwrap()["rows"],
+            json!([["42"]])
+        );
+        let readonly = dispatch(
+            "pg_query",
+            &json!({"id":id,"sql":"CREATE TABLE denied (id int)"}),
+        )
+        .unwrap_err();
+        assert_eq!(readonly, "PostgreSQL SQLSTATE 25006");
+        let writer = dispatch("pg_open",&json!({
+            "host":"127.0.0.1","port":port,"user":"p0","database":"postgres","tls":"disable","writable":true
+        })).unwrap()["id"].as_u64().unwrap();
+        dispatch(
+            "pg_query",
+            &json!({"id":writer,"sql":
+                "CREATE TABLE preview_test (id integer primary key, payload text);
+                 INSERT INTO preview_test VALUES (1,repeat('中',100000)),(2,'other');"
+            }),
+        )
+        .unwrap();
+        let preview = dispatch("pg_preview",&json!({
+            "id":id,"schema":"public","table":"preview_test","filter_column":"id","filter_value":"1"
+        })).unwrap();
+        assert_eq!(preview["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(preview["rows"][0][1].as_str().unwrap().chars().count(), 128);
+        dispatch(
+            "pg_query",
+            &json!({"id":writer,"sql":"DROP TABLE preview_test"}),
+        )
+        .unwrap();
+        dispatch("pg_close", &json!({"id":writer})).unwrap();
+        let exceeded = dispatch(
+            "pg_query",
+            &json!({
+                "id":id, "sql":"select null::text from generate_series(1,501)"
+            }),
+        )
+        .unwrap();
+        assert_eq!(exceeded["limited"], true);
+        assert_eq!(exceeded["rows"].as_array().unwrap().len(), 500);
+        assert!(dispatch("pg_query", &json!({"id":id,"sql":"SELECT 42"})).is_ok());
+        dispatch("pg_close", &json!({"id":id})).unwrap();
+    }
+}

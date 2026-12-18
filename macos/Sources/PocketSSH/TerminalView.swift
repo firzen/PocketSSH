@@ -141,7 +141,16 @@ class TerminalCanvas: NSView, NSTextInputClient {
     }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-    override func scrollWheel(with event: NSEvent) { scroll(Int(event.scrollingDeltaY > 0 ? 3 : -3)) }
+    private var scrollRemainder: CGFloat = 0
+    override func scrollWheel(with event: NSEvent) {
+        let delta = event.scrollingDeltaY
+        guard delta != 0 else { return }
+        if !event.hasPreciseScrollingDeltas { scroll(delta > 0 ? 3 : -3); return }
+        if event.phase == .began || delta * scrollRemainder < 0 { scrollRemainder = 0 }
+        scrollRemainder += delta
+        let lines = Int(scrollRemainder / max(lineHeight,1))
+        if lines != 0 { scrollRemainder -= CGFloat(lines) * max(lineHeight,1); scroll(lines) }
+    }
     private func selectionPosition(_ event: NSEvent) -> Int {
         let point = convert(event.locationInWindow,from:nil)
         let cols = max(1,snapshot["cols"] as? Int ?? 1)
@@ -250,7 +259,21 @@ class TerminalCanvas: NSView, NSTextInputClient {
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(lines.joined(separator:"\n"),forType:.string)
     }
     @objc func paste(_ sender: Any?) {
-        if let text = NSPasteboard.general.string(forType:.string) { input(text,false,true) }
+        guard var text = NSPasteboard.general.string(forType:.string) else { return }
+        if text.contains(where: \.isNewline), UserDefaults.standard.object(forKey:"confirmPaste") as? Bool != false {
+            let alert = NSAlert()
+            alert.messageText = L("粘贴内容包含换行，可能直接执行命令")
+            alert.informativeText = String(text.prefix(400)) + (text.count > 400 ? "…" : "")
+            alert.addButton(withTitle:L("取消"))
+            alert.addButton(withTitle:L("粘贴"))
+            if text.last?.isNewline == true { alert.addButton(withTitle:L("移除末尾换行并粘贴")) }
+            switch alert.runModal() {
+            case .alertSecondButtonReturn: break
+            case .alertThirdButtonReturn: while text.last?.isNewline == true { text.removeLast() }
+            default: return
+            }
+        }
+        if !text.isEmpty { input(text,false,true) }
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self,

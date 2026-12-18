@@ -27,7 +27,21 @@ struct Host: Codable, Identifiable {
     var id = UUID()
     var name: String; var address: String; var user: String; var port: Int; var group = "未分组"
     var credential: Credential?
-    enum CodingKeys: String, CodingKey { case name, address, user, port, group, credential }
+    enum CodingKeys: String, CodingKey { case id, name, address, user, port, group, credential }
+    init(name:String,address:String,user:String,port:Int,group:String = "未分组",credential:Credential? = nil) {
+        self.name = name; self.address = address; self.user = user; self.port = port
+        self.group = group; self.credential = credential
+    }
+    init(from decoder:Decoder) throws {
+        let c = try decoder.container(keyedBy:CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self,forKey:.id) ?? UUID()
+        name = try c.decode(String.self,forKey:.name)
+        address = try c.decode(String.self,forKey:.address)
+        user = try c.decode(String.self,forKey:.user)
+        port = try c.decode(Int.self,forKey:.port)
+        group = try c.decodeIfPresent(String.self,forKey:.group) ?? "未分组"
+        credential = try c.decodeIfPresent(Credential.self,forKey:.credential)
+    }
     var json: [String: Any] { (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(self))) as? [String: Any] ?? [:] }
 }
 struct S3Settings: Codable {

@@ -62,7 +62,7 @@ public partial class MainWindow : Window
         if (Selected is not { } host) return;
         Connect(host);
     }
-    private void Connect(Host host)
+    private void Connect(Host host, TabItem? replacing = null)
     {
         try
         {
@@ -75,7 +75,18 @@ public partial class MainWindow : Window
             var mark = new TextBlock { Text = "○", Foreground = new SolidColorBrush(Color.FromRgb(120,217,184)), FontSize = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,7,0) };
             heading.Children.Add(mark); heading.Children.Add(new TextBlock { Text = host.name, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
             var close = new Button { Content = "×", Padding = new Thickness(8,0,0,0), ToolTip = "关闭会话（Ctrl+Shift+W）" }; close.Click += (_, _) => CloseTab(tab); heading.Children.Add(close);
-            tab.Header = heading; tab.Tag = terminal; tab.Content = SessionPanel(terminal, host); Tabs.Items.Add(tab); Tabs.SelectedItem = tab; UpdateChrome();
+            tab.Header = heading; tab.Tag = terminal; tab.Content = SessionPanel(terminal, host);
+            if (replacing?.Tag is TerminalView previous && Tabs.Items.Contains(replacing))
+            {
+                var index = Tabs.Items.IndexOf(replacing);
+                previous.Disconnect();
+                sessions.Remove(previous);
+                Tabs.Items.RemoveAt(index);
+                Tabs.Items.Insert(index, tab);
+            }
+            else Tabs.Items.Add(tab);
+            Tabs.SelectedItem = tab;
+            UpdateChrome();
             terminal.Dispatcher.BeginInvoke(() => terminal.Focus(), DispatcherPriority.Input);
         }
         catch (Exception ex) { Error(ex); }
@@ -134,12 +145,15 @@ public partial class MainWindow : Window
         var info = new DockPanel { Margin = new Thickness(14,8,14,8) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         void Action(string title, Action run) { var button = new Button { Content = title, FontSize = 11 }; button.Click += (_, _) => { try { run(); } catch (Exception ex) { Error(ex); } }; actions.Children.Add(button); }
-        Action("断开", () => { terminal.Disconnect(); Status.Text = host.name + " · 已断开"; });
-        Action("重新连接", () => {
+        Action("断开", () => {
+            if (!ConfirmDisconnect(terminal, "断开")) return;
             terminal.Disconnect();
+            Status.Text = host.name + " · 已断开";
+        });
+        Action("重新连接", () => {
+            if (!ConfirmDisconnect(terminal, "重新连接")) return;
             var old = Tabs.Items.Cast<TabItem>().FirstOrDefault(t => ReferenceEquals(t.Tag, terminal));
-            Connect(host);
-            if (old is not null && !ReferenceEquals(Tabs.SelectedItem, old)) { sessions.Remove(terminal); Tabs.Items.Remove(old); UpdateChrome(); }
+            if (old is not null) Connect(host, old);
         });
         DockPanel.SetDock(actions, Dock.Right); info.Children.Add(actions);
         info.Children.Add(new TextBlock { Text = $"{host.user}@{host.address}:{host.port}", FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
@@ -157,11 +171,24 @@ public partial class MainWindow : Window
     {
         if (Tabs.SelectedItem is TabItem tab) CloseTab(tab);
     }
+    private bool ConfirmDisconnect(TerminalView terminal, string action) =>
+        terminal.Closed || (terminal.Frame.ValueKind == JsonValueKind.Object && terminal.Frame.GetProperty("ended").GetBoolean()) ||
+        MessageBox.Show(this, $"{action}会话？连接将断开，远端任务可能中断。", "PocketSSH",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+
     private void CloseTab(TabItem tab)
     {
-        if (tab.Tag is not TerminalView terminal) return;
-        if (!terminal.Closed && !(terminal.Frame.ValueKind == System.Text.Json.JsonValueKind.Object && terminal.Frame.GetProperty("ended").GetBoolean()) && MessageBox.Show(this, "关闭此会话并断开连接？", "PocketSSH", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-        try { terminal.Disconnect(); sessions.Remove(terminal); Tabs.Items.Remove(tab); UpdateChrome(); } catch (Exception ex) { Error(ex); }
+        if (tab.Tag is not TerminalView terminal || !ConfirmDisconnect(terminal, "关闭")) return;
+        try
+        {
+            var index = Tabs.SelectedItem == tab ? Tabs.Items.IndexOf(tab) : -1;
+            terminal.Disconnect();
+            sessions.Remove(terminal);
+            Tabs.Items.Remove(tab);
+            if (index >= 0) Tabs.SelectedIndex = Math.Min(index, Tabs.Items.Count - 1);
+            UpdateChrome();
+        }
+        catch (Exception ex) { Error(ex); }
     }
     private void OnClosing(object? sender, CancelEventArgs e)
     {

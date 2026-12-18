@@ -9,6 +9,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct Host {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     pub address: String,
     pub user: String,
@@ -328,6 +330,7 @@ mod tests {
     }
     fn host(name: &str) -> Host {
         Host {
+            id: None,
             name: name.into(),
             address: "192.0.2.1".into(),
             user: "tester".into(),

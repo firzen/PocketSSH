@@ -40,10 +40,18 @@ class OneDrive(private val vault:Vault,private val call:(JSONObject)->JSONObject
         }
         action.put("access_token",auth.getString("access_token")).put("target",target)
         if(action.optString("op")!="onedrive_rebuild" && saved.optString("target")==target) saved.optJSONArray("baseline")?.let { action.put("baseline",it) }
+        if (action.optString("op") != "onedrive_test") {
+            addPostgresSyncInput(action,saved.takeIf {
+                it.optString("target")==target && action.optString("op")!="onedrive_rebuild"
+            },vault)
+        }
         return call(action)
     }
     fun saveSuccess(result:JSONObject,password:String) {
-        vault.writeAll(mapOf("onedrive-auto.v1" to JSONObject().put("target",result.getString("target")).put("baseline",result.getJSONArray("hosts")).put("password",password).toString(),
+        val config = JSONObject().put("target",result.getString("target"))
+            .put("baseline",result.getJSONArray("hosts")).put("password",password)
+        val updates = postgresSyncUpdates(result,config)
+        vault.writeAll(updates + mapOf("onedrive-auto.v1" to config.toString(),
             "sync-provider.v1" to "onedrive","hosts.v1" to result.getJSONArray("hosts").toString()))
     }
     fun automaticConfig():JSONObject = JSONObject(vault.read("onedrive-auto.v1") ?: "{}")

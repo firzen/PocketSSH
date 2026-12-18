@@ -10,6 +10,9 @@ private func check(_ condition: Bool, _ message: String) throws {
         let vault = LocalVault(directory:directory)
         let password = UUID().uuidString
         try vault.initialize(password:password,remember:false,initial:[:])
+        let profile = PostgresProfile(name:"test",group:"dev",host:"192.0.2.1",user:"reader",database:"postgres")
+        try vault.save(JSONEncoder().encode([profile]),account:PostgresProfile.vaultAccount)
+        var profileBaseline = false
         var calls = 0
         var fail = false
         var lastEndpoint = ""
@@ -20,7 +23,10 @@ private func check(_ condition: Bool, _ message: String) throws {
             hasBaseline = request["baseline"] != nil
             lastEndpoint = (request["config"] as? [String:Any])?["endpoint"] as? String ?? ""
             if fail { throw CoreFailure(message:"simulated offline") }
-            return ["hosts":request["hosts"] ?? []]
+            profileBaseline = request["postgres_baseline"] != nil
+            let profiles = request["postgres"] as? [[String:Any]] ?? []
+            try check(profiles.first?["id"] as? String == profile.id.uuidString,"S3 request omitted the PostgreSQL profile")
+            return ["hosts":request["hosts"] ?? [],"postgres":profiles]
         })
         try await sync.automatic(reason:"启动")
         try check(calls == 0,"Unconfigured app attempted automatic sync")
@@ -42,6 +48,7 @@ private func check(_ condition: Bool, _ message: String) throws {
         while sync.busy { try await Task.sleep(nanoseconds:1_000_000) }
         try check(calls == before + 1,"Startup ran more than once")
         try check(hasBaseline,"Automatic sync omitted the successful baseline")
+        try check(profileBaseline,"Automatic sync omitted the PostgreSQL baseline")
         var unverified = config;unverified.endpoint = "https://unverified.invalid"
         try await sync.perform(config:unverified,password:password,remember:false,test:true)
         try await sync.automatic(reason:"退出")
@@ -64,7 +71,10 @@ private func check(_ condition: Bool, _ message: String) throws {
             if op=="onedrive_auth_refresh" {return ["access_token":UUID().uuidString,"refresh_token":UUID().uuidString,"expires_at":Date().timeIntervalSince1970+3600]}
             if driveFail {throw CoreFailure(message:"simulated offline")}
             driveBaseline=request["baseline"] != nil
-            return ["hosts":request["hosts"] ?? [],"target":"drive/first"]
+            let profiles = request["postgres"] as? [[String:Any]] ?? []
+            try check(profiles.first?["id"] as? String == profile.id.uuidString,"OneDrive request omitted the PostgreSQL profile")
+            if driveBaseline { try check(request["postgres_baseline"] != nil,"OneDrive omitted the PostgreSQL baseline") }
+            return ["hosts":request["hosts"] ?? [],"target":"drive/first","postgres":profiles]
         })
         try await driveSync.performOneDrive(password:password,remember:false,test:true)
         try check(try vault.read("sync-provider.v1") == Data("s3".utf8),"OneDrive test changed automatic provider")
@@ -88,6 +98,6 @@ private func check(_ condition: Bool, _ message: String) throws {
         try vault.save(Data("none".utf8),account:"sync-provider.v1")
         try await driveSync.automatic(reason:"退出")
         try check(operations.count==beforeSwitch,"Disconnected account attempted automatic sync")
-        print("PASS: S3 and OneDrive opt-in, refresh, provider isolation, baseline, account switch, failure preservation, disconnect")
+        print("PASS: PostgreSQL payload and provider-specific baselines, S3 and OneDrive opt-in, refresh, provider isolation, baseline, account switch, failure preservation, disconnect")
     }
 }

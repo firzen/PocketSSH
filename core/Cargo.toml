@@ -1,12 +1,17 @@
 [package]
 name = "pocketssh-core"
-version = "0.3.8"
+version = "0.3.9"
 edition = "2021"
 
 [lib]
 crate-type = ["rlib", "staticlib", "cdylib"]
 
+[features]
+database = ["dep:sqlx", "dep:futures-util"]
+
 [dependencies]
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres"], optional = true }
+futures-util = { version = "0.3", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"

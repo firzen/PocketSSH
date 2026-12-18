@@ -28,6 +28,7 @@ final class LocalVault {
     }
     private func validate(_ entries: [String:Data]) throws {
         if let data = entries["hosts.v1"] { _ = try JSONDecoder().decode([Host].self,from:data) }
+        if let data = entries[PostgresProfile.vaultAccount] { _ = try PostgresProfile.decode(data) }
         if let data = entries["trust.v1"] { _ = try JSONDecoder().decode([String:String].self,from:data) }
         if let data = entries["s3.v1"] { _ = try JSONDecoder().decode(S3Settings.self,from:data) }
     }

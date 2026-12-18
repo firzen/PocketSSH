@@ -26,6 +26,7 @@ class MainActivity : Activity() {
     }
     private fun request(op:String,id:Long=0) = JSONObject().put("op",op).put("id",id)
     private lateinit var oneDrive:OneDrive
+    private lateinit var postgres:PostgresWorkspace
     private lateinit var zmodem:ZmodemTransfers
     private lateinit var vault:Vault
     private var hosts = JSONArray()
@@ -100,6 +101,8 @@ class MainActivity : Activity() {
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         vault = Vault(this)
         oneDrive = OneDrive(vault) { core(it) }
+        postgres = PostgresWorkspace(this,vault,::core,{ hosts },{ trusted },
+            { if (light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme }, { renderHosts() }) { vaultReady && !syncBusy }
         zmodem = ZmodemTransfers(this,{core(it)},{notice(it)})
         try { hosts = JSONArray(vault.read("hosts.v1") ?: "[]");trusted = JSONObject(vault.read("trust.v1") ?: "{}") }
         catch (_:Exception) { vaultReady = false;notice(L("安全存储读取失败，禁止覆盖已有资料；仍可取消保存后临时连接。")) }
@@ -197,17 +200,24 @@ class MainActivity : Activity() {
             selected=null;rebuildTabs();(content.parent as View).visibility=View.GONE
         }
     }
+    private fun newConnection() {
+        AlertDialog.Builder(this).setTitle(L("新建连接")).setItems(arrayOf("SSH","PostgreSQL")) { _, index ->
+            if (index == 0) connectDialog(null,null) else postgres.edit(null)
+        }.show()
+    }
+
     private fun pageHeading(title:String) = LinearLayout(this).apply {
         gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(20),dp(12),dp(20),dp(16))
         addView(label(title,28f).apply {setTypeface(null,Typeface.BOLD);setPadding(0,0,0,0)},LinearLayout.LayoutParams(0,dp(48),1f))
         addView(roundIcon(L("设置"),R.drawable.ic_settings) {settingsDialog()},LinearLayout.LayoutParams(dp(48),dp(48)).apply {rightMargin=dp(10)})
-        addView(roundIcon(L("新建连接"),R.drawable.ic_add,true) {connectDialog(null,null)},LinearLayout.LayoutParams(dp(48),dp(48)))
+        addView(roundIcon(L("新建连接"),R.drawable.ic_add,true) {newConnection()},LinearLayout.LayoutParams(dp(48),dp(48)))
     }
     private fun renderHosts() {
         hostPane.removeAllViews()
-        hostPane.addView(pageHeading(L("主机")))
+        hostPane.addView(pageHeading(L("连接")))
+        val profiles = postgres.connections()
         val search=EditText(this).apply {
-            hint=L("搜索主机或分组");setText(hostQuery);setTextColor(primary);setHintTextColor(secondary);setTag(R.id.preference_base_size,14f);textSize=14f*interfaceScale;isSingleLine=true
+            hint=L("搜索连接或分组");setText(hostQuery);setTextColor(primary);setHintTextColor(secondary);setTag(R.id.preference_base_size,14f);textSize=14f*interfaceScale;isSingleLine=true
             setPadding(dp(14),0,dp(14),0);background=surface(panel,12)
             val icon=getDrawable(R.drawable.ic_search)!!.mutate().apply {setTint(secondary);setBounds(0,0,dp(20),dp(20))}
             setCompoundDrawablesRelative(icon,null,null,null);compoundDrawablePadding=dp(10)
@@ -216,8 +226,10 @@ class MainActivity : Activity() {
         val list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(4),dp(20),dp(16)) }
         fun render(query:String) {
             list.removeAllViews()
-            val filtered=(0 until hosts.length()).map { it to hosts.getJSONObject(it) }.filter { (_,h)->
-                query.isBlank() || listOf("name","address","user","group").any { h.optString(it).contains(query,true) }
+            val connections = (0 until hosts.length()).map { it to hosts.getJSONObject(it) } +
+                profiles.map { -1 to it }
+            val filtered=connections.filter { (index,h)->
+                query.isBlank() || (index == -1 && "PostgreSQL".contains(query,true)) || listOf("name","address","host","database","user","group").any { h.optString(it).contains(query,true) }
             }
             for((group,items) in filtered.groupBy { it.second.optString("group").ifBlank { "未分组" } }.toSortedMap()) {
                 val collapsed=query.isBlank() && group in collapsedGroups
@@ -227,6 +239,27 @@ class MainActivity : Activity() {
                 })
                 if(!collapsed) for((index,host) in items.sortedBy { it.second.optString("name").lowercase() }) {
                     val row=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(12),dp(14),dp(12));minimumHeight=dp(74);background=surface(panel,14) }
+                    if (index == -1) {
+                        row.addView(label("PG",14f,mint).apply {
+                            gravity=android.view.Gravity.CENTER
+                            background=surface((mint and 0x00FFFFFF) or 0x22000000)
+                            setTypeface(null,Typeface.BOLD)
+                            setPadding(0,0,0,0)
+                        },LinearLayout.LayoutParams(dp(40),dp(40)).apply { rightMargin=dp(12) })
+                        val info=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+                        info.addView(label(host.optString("name"),16f).apply {
+                            setTypeface(null,Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,0,0,0)
+                        })
+                        info.addView(label("PostgreSQL · ${host.optString("database")}",12f,secondary).apply {
+                            maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(5),0,0)
+                        })
+                        row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+                        row.addView(button("⋮") { postgres.edit(host) }.apply { contentDescription=L("编辑连接…") })
+                        row.setOnClickListener { postgres.open(host, row) }
+                        row.setOnLongClickListener { postgres.edit(host); true }
+                        list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
+                        continue
+                    }
                     val tileIndex=host.optString("name").toByteArray(Charsets.UTF_8).fold(0) { sum,byte -> (sum+(byte.toInt() and 255))%3 }
                     val tileColor=(if(light) intArrayOf(0x568bcc,0x8870c9,0x389da2) else intArrayOf(0x7aa5d8,0xa18bd4,0x70bec2))[tileIndex] or Color.BLACK
                     row.addView(ImageView(this).apply { setImageResource(R.drawable.ic_hosts);setColorFilter(tileColor);background=surface((tileColor and 0x00FFFFFF) or 0x28000000);setPadding(dp(8),dp(8),dp(8),dp(8));importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO },LinearLayout.LayoutParams(dp(40),dp(40)).apply { rightMargin=dp(12) })
@@ -250,7 +283,7 @@ class MainActivity : Activity() {
             if(filtered.isEmpty()) {
                 list.addView(label(if(query.isBlank()) L("还没有保存的主机") else L("没有匹配的主机"),16f))
                 list.addView(label(if(query.isBlank()) L("新建连接开始使用。主机凭据由系统安全存储保护。") else L("尝试主机名称、地址、用户名或分组。"),12f,secondary))
-                if(query.isBlank()) list.addView(button(L("＋ 新建连接")) { connectDialog(null,null) })
+                if(query.isBlank()) list.addView(button(L("＋ 新建连接")) { newConnection() })
                 else list.addView(button(L("清除搜索")) { search.setText("") })
             }
         }
@@ -275,7 +308,7 @@ class MainActivity : Activity() {
         },LinearLayout.LayoutParams(dp(48),dp(48)).apply {bottomMargin=dp(14)})
         empty.addView(label(L("没有打开的会话"),20f).apply {gravity=android.view.Gravity.CENTER;setTypeface(null,Typeface.BOLD);setPadding(0,dp(8),0,dp(8))})
         empty.addView(label(L("选择主机连接，或新建连接。"),13f,secondary).apply {gravity=android.view.Gravity.CENTER;setPadding(0,dp(4),0,dp(20))})
-        if(hosts.length()==0) empty.addView(button(L("＋ 新建连接")) { connectDialog(null,null) })
+        if(hosts.length()==0) empty.addView(button(L("＋ 新建连接")) { newConnection() })
         else empty.addView(button(L("选择主机")) { showHosts() })
         content.addView(ScrollView(this).apply {isFillViewport=true;addView(empty)},LinearLayout.LayoutParams(-1,-1));rebuildTabs()
     }
@@ -284,17 +317,22 @@ class MainActivity : Activity() {
         if(secret==null) { connectDialog(host,index);return }
         startSession(host,secret)
     }
-    private fun startSession(host:JSONObject,secret:JSONObject) {
+    private fun startSession(host:JSONObject,secret:JSONObject,replacing:Session?=null) {
         try {
             val connection=JSONObject(host.toString()).apply { remove("credential") }
             for(key in listOf("password","pem","passphrase")) connection.put(key,secret.optString(key))
             connection.put("trusted",trusted.optString("${host.optString("address")}:${host.optInt("port",22)}"))
             val response=core(request("connect").put("connection",connection))
             val session=Session(JSONObject(host.toString()).apply { remove("credential") },response.getLong("id"))
-            sessions.add(session);showSession(session)
+            val position=sessions.indexOfFirst { it===replacing }
+            if(position>=0) {
+                disconnect(sessions[position])
+                sessions[position]=session
+            } else sessions.add(session)
+            showSession(session)
         } catch(e:Exception) { notice(e.message ?: L("连接失败")) }
     }
-    private fun connectDialog(existing:JSONObject?,index:Int?) {
+    private fun connectDialog(existing:JSONObject?,index:Int?,replacing:Session?=null) {
         val (form,scroll)=form();val credential=existing?.optJSONObject("credential")
         form.setPadding(dp(16),dp(6),dp(16),dp(8))
         fun compactField(parent:LinearLayout,title:String,value:String="",secret:Boolean=false,multi:Boolean=false):EditText {
@@ -362,12 +400,16 @@ class MainActivity : Activity() {
         fun authMode() { (password.parent as View).visibility=if(keyMode.isChecked) android.view.View.GONE else android.view.View.VISIBLE;(pem.parent as View).visibility=if(keyMode.isChecked) android.view.View.VISIBLE else android.view.View.GONE;(passphrase.parent as View).visibility=(pem.parent as View).visibility;importKey.visibility=(pem.parent as View).visibility }
         keyMode.setOnCheckedChangeListener { _,_->setPasswordVisible(false);authMode() };authMode()
         val save=CheckBox(this).apply { text=L("保存主机");isChecked=true };form.addView(save)
-        val remember=CheckBox(this).apply { text=L("在系统安全存储中记住凭据");isChecked=credential!=null };form.addView(remember)
+        val remember=CheckBox(this).apply { text=L("在系统安全存储中记住凭据");isChecked=existing==null || credential!=null };form.addView(remember)
         remember.isEnabled=save.isChecked
         save.setOnCheckedChangeListener { _,checked-> remember.isEnabled=checked }
-        val dialog=AlertDialog.Builder(this).setTitle(L("SSH 连接")).setView(scroll).setNegativeButton(L("取消"),null).setPositiveButton(L("连接"),null).create()
+        val dialog=AlertDialog.Builder(this).setTitle(L("SSH 连接")).setView(scroll).setNegativeButton(L("取消"),null).setPositiveButton(L("连接"),null).setNeutralButton(L("保存"),null).create()
         dialog.setOnDismissListener { keyImportTarget=null;password.text.clear();pem.text.clear();passphrase.text.clear() }
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        dialog.setOnShowListener {
+            val saveOnly=dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            saveOnly.isEnabled=save.isChecked
+            save.setOnCheckedChangeListener { _,checked-> remember.isEnabled=checked;saveOnly.isEnabled=checked }
+            val submit=View.OnClickListener { button ->
             val number=port.text.toString().toIntOrNull()
             listOf(address,user,port,pem).forEach { it.error=null }
             val invalid=when {
@@ -380,18 +422,25 @@ class MainActivity : Activity() {
             if(invalid!=null) {
                 invalid.first.error=invalid.second;invalid.first.requestFocus()
                 invalid.first.post { invalid.first.requestRectangleOnScreen(android.graphics.Rect(0,0,invalid.first.width,invalid.first.height),false) }
-                return@setOnClickListener
+                return@OnClickListener
             }
             val host=JSONObject().put("name",name.text.toString().trim().ifBlank { address.text.toString().trim() }).put("address",address.text.toString().trim()).put("user",user.text.toString().trim()).put("port",number).put("group",group.text.toString().trim().ifBlank { "未分组" })
+            host.put("id", existing?.optString("id")?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString().uppercase(java.util.Locale.ROOT))
             val secret=JSONObject().put("password",if(keyMode.isChecked) "" else password.text.toString()).put("pem",if(keyMode.isChecked) pem.text.toString() else "").put("passphrase",if(keyMode.isChecked) passphrase.text.toString() else "")
             try {
                 if(save.isChecked) {
                     val saved=JSONObject(host.toString());if(remember.isChecked) saved.put("credential",secret)
                     val next=JSONArray(hosts.toString());if(index!=null&&index<next.length()) next.put(index,saved) else next.put(saved);saveHosts(next)
                 }
-                renderHosts();startSession(host,secret);dialog.dismiss()
+                renderHosts()
+                if(button!==saveOnly) startSession(host,secret,replacing)
+                dialog.dismiss()
             } catch(e:Exception) { notice(e.message ?: L("连接失败")) }
-        }};dialog.show()
+            }
+            saveOnly.setOnClickListener(submit)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(submit)
+        }
+        dialog.show()
     }
     private fun sessionMark(session: Session):String {
         val state=session.frame.optString("status")
@@ -417,12 +466,11 @@ class MainActivity : Activity() {
         sessionAction.contentDescription=if(ended) L("重新连接") else L("会话操作")
     }
     private fun reconnect(session:Session) {
-        disconnect(session)
         val index=(0 until hosts.length()).firstOrNull {
             val host=hosts.getJSONObject(it)
             listOf("name","address","user","port","group").all { field -> host.opt(field)==session.host.opt(field) }
         }
-        connectDialog(if(index==null) session.host else hosts.getJSONObject(index),index)
+        connectDialog(if(index==null) session.host else hosts.getJSONObject(index),index,session)
     }
     private fun rebuildTabs() {
         tabsRow.removeAllViews();footer.text=L("SSH · UTF-8   {0} 个会话" ,sessions.size)
@@ -431,8 +479,9 @@ class MainActivity : Activity() {
             val tab=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL;background=surface(if(selected===session) panel else sidebar).apply { if(selected===session) setStroke(dp(1),mint) } }
             tab.addView(button("${sessionMark(session)} ${session.host.optString("name")}") { showSession(session) }.apply { setTextColor(if(selected===session) mint else secondary) })
             fun closeTab() {
+                val position=sessions.indexOf(session)
                 disconnect(session);sessions.remove(session)
-                if(selected===session) { sessions.lastOrNull()?.let { showSession(it) } ?: showHosts() } else rebuildTabs()
+                if(selected===session) { (sessions.getOrNull(position) ?: sessions.lastOrNull())?.let { showSession(it) } ?: showHosts() } else rebuildTabs()
             }
             tab.addView(button("×") { if(session.closed || session.frame.optBoolean("ended")) closeTab() else AlertDialog.Builder(this).setTitle(L("关闭会话？")).setMessage(L("连接将断开，远端任务可能中断。")).setNegativeButton(L("取消"),null).setPositiveButton(L("关闭")) { _,_->
                 closeTab()
@@ -455,7 +504,12 @@ class MainActivity : Activity() {
         sessionAction=button("⋮") {
             if(session.closed || session.frame.optBoolean("ended")) reconnect(session)
             else android.widget.PopupMenu(this,sessionAction).apply {
-                menu.add(L("断开")).setOnMenuItemClickListener { disconnect(session);true }
+                menu.add(L("断开")).setOnMenuItemClickListener {
+                    AlertDialog.Builder(this@MainActivity).setTitle(L("断开"))
+                        .setMessage(L("连接将断开，远端任务可能中断。")).setNegativeButton(L("取消"),null)
+                        .setPositiveButton(L("断开")) { _,_-> disconnect(session) }.show()
+                    true
+                }
             }.show()
         }
         status.maxWidth=dp(140)
@@ -474,7 +528,21 @@ class MainActivity : Activity() {
             configureStyle(preferences.getString("terminalFont",TerminalFonts.DEFAULT) ?: TerminalFonts.DEFAULT,light)
             fontSizeChanged={ session.fontSizeSp=it }
             snapshot=session.frame
-            input={ text,key,paste-> try { core(request("input",session.handle).put("text",text).put("key",key).put("paste",paste)) } catch(e:Exception) { notice(e.message ?: L("输入失败")) } }
+            input={ text,key,paste->
+                fun send(value:String) {
+                    if(session.closed || selected!==session || value.isEmpty()) return
+                    try { core(request("input",session.handle).put("text",value).put("key",key).put("paste",paste)) }
+                    catch(e:Exception) { notice(e.message ?: L("输入失败")) }
+                }
+                if(paste && text.any { it=='\r' || it=='\n' }) {
+                    val trimmed=text.trimEnd('\r','\n')
+                    val warning=AlertDialog.Builder(this@MainActivity).setTitle(L("粘贴内容包含换行，可能直接执行命令"))
+                        .setMessage(text.take(400)).setNegativeButton(L("取消"),null)
+                        .setPositiveButton(L("粘贴")) { _,_-> send(text) }
+                    if(trimmed!=text) warning.setNeutralButton(L("移除末尾换行并粘贴")) { _,_-> send(trimmed) }
+                    warning.show()
+                } else send(text)
+            }
             scroll={ lines->try { core(request("scroll",session.handle).put("lines",lines)) } catch(_:Exception) {} }
             resize={ rows,cols->if(!session.closed) { try { core(request("resize",session.handle).put("rows",rows).put("cols",cols)) } catch (_:Exception) {} } }
         }
@@ -1050,17 +1118,20 @@ class MainActivity : Activity() {
             dialog.setCancelable(false);progress.text=if(test) L("验证存储连接…") else L("读取、解密并合并资料…")
             syncBusy=true
             workers.execute {
-                val result=try { core(action) } catch(e:Exception) { JSONObject().put("failure",e.message ?: L("同步失败")) }
+                val result=try {
+                    if(!test) addPostgresSyncInput(action, savedAuto.takeIf { it.optJSONObject("config")?.toString()==settings.toString() }, vault)
+                    core(action)
+                } catch(e:Exception) { JSONObject().put("failure",e.message ?: L("同步失败")) }
                 runOnUiThread {
                     if(!destroyed) {
                         try {
                             if(result.has("failure")) progress.text=Localization.message(result.optString("failure")) else {
-                                if(!test) { saveHosts(result.getJSONArray("hosts"),true);renderHosts() }
-                                vault.write("s3.v1",settings.toString())
-                                if(!test) {
-                                    vault.write("autosync.v1",JSONObject().put("config",settings).put("password",action.getString("password")).put("baseline",result.getJSONArray("hosts")).toString())
-                                    vault.write("sync-provider.v1","s3")
-                                    vault.write("sync-password.v1",globalPassword)
+                                if(test) vault.write("s3.v1",settings.toString())
+                                else {
+                                    val settingsRecord = JSONObject().put("config",settings).put("password",globalPassword)
+                                    saveS3Success(result,settingsRecord,mapOf("s3.v1" to settings.toString(),
+                                        "sync-provider.v1" to "s3","sync-password.v1" to globalPassword))
+                                    renderHosts()
                                 }
                                 progress.text=if(test) L("连接成功，上传权限将在同步时验证") else L("加密同步完成，本机资料已保存")
                                 if(!test) Toast.makeText(this,L("同步成功"),Toast.LENGTH_SHORT).show()
@@ -1080,6 +1151,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(postgres.exportResult(requestCode,resultCode,data)) return
         if(zmodem.result(requestCode,resultCode,data)) return
         if(requestCode!=41 || resultCode!=RESULT_OK) return
         val target=keyImportTarget ?: return
@@ -1118,6 +1190,16 @@ class MainActivity : Activity() {
         if(syncBusy) { exitRequested=true;showQuitProgress();return }
         automaticSync(true)
     }
+    private fun saveS3Success(result:JSONObject, config:JSONObject, extra:Map<String,String> = emptyMap()) {
+        check(vaultReady)
+        val next = result.getJSONArray("hosts")
+        val updates = postgresSyncUpdates(result,config) + extra + mapOf(
+            "hosts.v1" to next.toString(),
+            "autosync.v1" to config.put("baseline",next).toString())
+        vault.writeAll(updates)
+        hosts = next
+    }
+
     private fun automaticSync(onExit:Boolean) {
         if(!vaultReady || destroyed) { if(onExit) { exitReady=true;finish() };return }
         if(syncBusy) { if(onExit) exitRequested=true;return }
@@ -1135,7 +1217,7 @@ class MainActivity : Activity() {
         syncBusy=true
         if(onExit) showQuitProgress() else notice(L("启动自动同步中…"))
         workers.execute {
-            val result=try { if(isOneDrive) oneDrive.sync(action,true) else core(action) } catch(e:Exception) { JSONObject().put("failure",e.message ?: L("自动同步失败")) }
+            val result=try { if(isOneDrive) oneDrive.sync(action,true) else core(addPostgresSyncInput(action,saved,vault)) } catch(e:Exception) { JSONObject().put("failure",e.message ?: L("自动同步失败")) }
             runOnUiThread {
                 if(!destroyed) {
                     var failure:String?=null
@@ -1143,7 +1225,7 @@ class MainActivity : Activity() {
                         if(result.has("failure")) failure=result.optString("failure")
                         else {
                             if(isOneDrive) {check(vaultReady);oneDrive.saveSuccess(result,saved.getString("password"));hosts=result.getJSONArray("hosts")}
-                            else {saveHosts(result.getJSONArray("hosts"),true);vault.write("autosync.v1",saved.put("baseline",result.getJSONArray("hosts")).toString())}
+                            else saveS3Success(result,saved)
                             renderHosts();Toast.makeText(this,L("同步成功"),Toast.LENGTH_SHORT).show() }
                     } catch(_:Exception) { failure=L("本机资料保存失败，原资料已保留") }
                     syncBusy=false
@@ -1166,6 +1248,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         hideQuitProgress()
         zmodem.destroy()
+        postgres.destroy()
         destroyed=true;handler.removeCallbacksAndMessages(null)
         for(session in sessions) try { core(request("close",session.handle)) } catch(_:Exception) {}
         polling.shutdownNow();workers.shutdownNow();super.onDestroy()

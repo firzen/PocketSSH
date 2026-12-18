@@ -53,10 +53,16 @@ struct Replies(Vec<u8>, Option<String>);
 impl vt100::Callbacks for Replies {
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
         use base64::Engine;
-        if params.len() == 4 && params[0] == b"777" && params[1] == b"PocketSSH" && params[2] == b"cwd" {
+        if params.len() == 4
+            && params[0] == b"777"
+            && params[1] == b"PocketSSH"
+            && params[2] == b"cwd"
+        {
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(params[3]) {
                 if let Ok(path) = String::from_utf8(bytes) {
-                    if path.starts_with('/') && !path.contains('\0') { self.1 = Some(path); }
+                    if path.starts_with('/') && !path.contains('\0') {
+                        self.1 = Some(path);
+                    }
                 }
             }
         } else if params.len() == 2 && params[0] == b"7" {
@@ -65,7 +71,9 @@ impl vt100::Callbacks for Replies {
                     if url.scheme() == "file" {
                         let _ = url.set_host(Some("localhost"));
                         if let Ok(path) = url.to_file_path() {
-                            if let Some(path) = path.to_str() { self.1 = Some(path.to_owned()); }
+                            if let Some(path) = path.to_str() {
+                                self.1 = Some(path.to_owned());
+                            }
                         }
                     }
                 }
@@ -112,7 +120,12 @@ impl vt100::Callbacks for Replies {
     }
 }
 #[derive(Default)]
-struct Transfer { busy: bool, cancelled: bool, sent: u64, total: u64 }
+struct Transfer {
+    busy: bool,
+    cancelled: bool,
+    sent: u64,
+    total: u64,
+}
 enum Command {
     Zmodem(Value),
     Sftp(oneshot::Sender<Result<russh::Channel<client::Msg>, String>>),
@@ -539,10 +552,19 @@ pub fn zmodem(id: u64, value: &Value) -> Result<Value, String> {
     let all = sessions().lock().unwrap();
     let session = all.get(&id).ok_or("会话不存在")?;
     let state = session.state.lock().unwrap();
-    if state.ended { return Err("会话已断开".into()); }
-    if state.zmodem["serial"] != value["serial"] { return Err("ZMODEM 请求已失效".into()); }
-    if !matches!(value["action"].as_str(), Some("cancel" | "start")) { return Err("ZMODEM 操作无效".into()); }
-    session.input.try_send(Command::Zmodem(value.clone())).map_err(|_| "输入队列已满，请稍后重试")?;
+    if state.ended {
+        return Err("会话已断开".into());
+    }
+    if state.zmodem["serial"] != value["serial"] {
+        return Err("ZMODEM 请求已失效".into());
+    }
+    if !matches!(value["action"].as_str(), Some("cancel" | "start")) {
+        return Err("ZMODEM 操作无效".into());
+    }
+    session
+        .input
+        .try_send(Command::Zmodem(value.clone()))
+        .map_err(|_| "输入队列已满，请稍后重试")?;
     Ok(json!({}))
 }
 pub fn send(id: u64, text: &str, key: bool, paste: bool) -> Result<Value, String> {
@@ -598,6 +620,45 @@ pub fn resize(id: u64, rows: u16, cols: u16) -> Result<Value, String> {
         .map_err(|_| "调整队列已满")?;
     Ok(json!({}))
 }
+// Read disjoint viewports without moving the live terminal or holding its lock during formatting.
+fn history_rows(mut screen: vt100::Screen) -> Vec<String> {
+    let (rows, cols) = screen.size();
+    let mut offset = 0;
+    let mut lines = Vec::new();
+    loop {
+        screen.set_scrollback(offset + usize::from(rows));
+        let next = screen.scrollback();
+        if next == offset {
+            break;
+        }
+        lines.extend(
+            screen
+                .rows(0, cols)
+                .take(next - offset)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev(),
+        );
+        offset = next;
+    }
+    lines.reverse();
+    screen.set_scrollback(0);
+    lines.extend(screen.rows(0, cols));
+    lines
+}
+
+pub fn history(id: u64) -> Result<Value, String> {
+    let state = sessions()
+        .lock()
+        .unwrap()
+        .get(&id)
+        .ok_or("会话不存在")?
+        .state
+        .clone();
+    let screen = state.lock().unwrap().parser.screen().clone();
+    Ok(json!({"lines":history_rows(screen)}))
+}
+
 pub fn scroll(id: u64, lines: i64) -> Result<Value, String> {
     let all = sessions().lock().unwrap();
     let session = all.get(&id).ok_or("会话不存在")?;
@@ -903,6 +964,18 @@ mod tests {
 mod terminal_tests {
     use super::*;
     #[test]
+    fn history_preserves_partial_pages_and_viewport() {
+        let mut parser = vt100::Parser::new(3, 10, 5);
+        parser.process(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8");
+        parser.screen_mut().set_scrollback(2);
+        assert_eq!(
+            super::history_rows(parser.screen().clone()),
+            ["1", "2", "3", "4", "5", "6", "7", "8"]
+        );
+        assert_eq!(parser.screen().scrollback(), 2);
+    }
+
+    #[test]
     fn terminal_modes_unicode_scrollback_and_query_replies() {
         let mut parser = vt100::Parser::new_with_callbacks(4, 20, 20, Replies::default());
         parser.process("\x1b[32m中文\x1b[0m\x1b[?1h\x1b[?2004h".as_bytes());
@@ -1129,16 +1202,21 @@ mod cwd_tests {
     use super::*;
     #[test]
     fn directory_reports_decode_fragmented_osc_and_standard_urls() {
-        let mut parser=vt100::Parser::new_with_callbacks(24,80,0,Replies::default());
+        let mut parser = vt100::Parser::new_with_callbacks(24, 80, 0, Replies::default());
         use base64::Engine;
-        let path="/tmp/中文 空格;\nfolder";
-        let report=format!("\x1b]777;PocketSSH;cwd;{}\x07",base64::engine::general_purpose::STANDARD.encode(path));
-        for chunk in report.as_bytes().chunks(3) { parser.process(chunk); }
-        assert_eq!(parser.callbacks().1.as_deref(),Some(path));
+        let path = "/tmp/中文 空格;\nfolder";
+        let report = format!(
+            "\x1b]777;PocketSSH;cwd;{}\x07",
+            base64::engine::general_purpose::STANDARD.encode(path)
+        );
+        for chunk in report.as_bytes().chunks(3) {
+            parser.process(chunk);
+        }
+        assert_eq!(parser.callbacks().1.as_deref(), Some(path));
         parser.process(b"\x1b]777;PocketSSH;cwd;invalid!\x07");
-        assert_eq!(parser.callbacks().1.as_deref(),Some(path));
+        assert_eq!(parser.callbacks().1.as_deref(), Some(path));
         parser.process(b"\x1b]7;file://remote-host/tmp/new%20directory\x1b\\");
         #[cfg(unix)]
-        assert_eq!(parser.callbacks().1.as_deref(),Some("/tmp/new directory"));
+        assert_eq!(parser.callbacks().1.as_deref(), Some("/tmp/new directory"));
     }
 }

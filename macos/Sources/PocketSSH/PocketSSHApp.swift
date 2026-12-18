@@ -5,6 +5,9 @@ import CoreText
 
 @MainActor final class SessionModel: ObservableObject, Identifiable {
     let id = UUID(); let host: Host; let handle: UInt64
+    @Published var nickname = ""
+    var title: String { nickname.isEmpty ? host.name : nickname }
+    var active: Bool { !closed && snapshot["ended"] as? Bool != true }
     @Published var snapshot: [String:Any] = [:]
     @Published var status = "连接中"
     @Published var focusRequest = UUID()
@@ -47,22 +50,37 @@ import CoreText
         } catch { storageReady = false;message = L("本机加密资料读取失败，禁止覆盖已有资料。") }
     }
     func persist(_ list: [Host]) throws { guard !AutoSync.shared.busy else { throw CoreFailure(message:L("同步进行中，请稍后保存主机")) }; guard storageReady else { throw CoreFailure(message:L("本机加密资料尚未成功读取，禁止覆盖已有资料")) }; try Vault.save(JSONEncoder().encode(list),account:"hosts.v1") }
-    func connect(_ host: Host, credential: Credential, save: Bool, remember: Bool) {
+    func replaceHosts(_ list: [Host]) throws {
+        try persist(list)
+        hosts = list
+    }
+    func saveHost(_ host: Host, credential: Credential, remember: Bool) throws {
+        var saved = host
+        saved.credential = remember ? credential : nil
+        var next = hosts
+        if let index = next.firstIndex(where: { $0.id == host.id }) { next[index] = saved }
+        else { next.append(saved) }
+        try replaceHosts(next)
+    }
+    func connect(_ host: Host, credential: Credential, save: Bool, remember: Bool, replacing old: SessionModel? = nil) {
         failedConnection = nil
         do {
-            if save {
-                var saved = host; saved.credential = remember ? credential : nil
-                var next = hosts
-                if let index = next.firstIndex(where: { $0.id == host.id }) { next[index] = saved } else { next.append(saved) }
-                try persist(next); hosts = next
-            }
+            if save { try saveHost(host,credential:credential,remember:remember) }
             var connection = host.json
             connection.removeValue(forKey:"credential")
             connection["password"] = credential.password; connection["pem"] = credential.pem; connection["passphrase"] = credential.passphrase
             connection["trusted"] = trusted["\(host.address):\(host.port)"] ?? ""
             let response = try Core.call(["op":"connect","connection":connection])
             guard let handle = response["id"] as? UInt64 else { throw CoreFailure(message:L("无法创建 SSH 会话")) }
-            let session = SessionModel(host:host,handle:handle); tabs.append(session); selected = session.id
+            var current = host
+            current.credential = nil
+            let session = SessionModel(host:current,handle:handle)
+            if let old, let index = tabs.firstIndex(where: { $0.id == old.id }) {
+                session.nickname = old.nickname
+                old.disconnect()
+                tabs[index] = session
+            } else { tabs.append(session) }
+            selected = session.id
         } catch {
             var retryHost = host; retryHost.credential = nil
             failedConnection = retryHost
@@ -128,16 +146,27 @@ import CoreText
         }
         for tab in tabs where !tab.closed { offerZmodem(tab) }
     }
-    func close(_ tab: SessionModel) {
-        var ended = tab.closed || tab.snapshot["ended"] as? Bool == true
-        if !ended, let current = try? Core.call(["op":"frame","id":tab.handle,"revision":tab.revision]) {
-            ended = current["ended"] as? Bool == true
+    func confirm(_ targets: [SessionModel], action: String) -> Bool {
+        let active = targets.filter { $0.active }
+        guard !active.isEmpty else { return true }
+        let alert = NSAlert()
+        alert.messageText = action + " · " + (active.count == 1 ? active[0].title : L("{0} 个会话",active.count))
+        alert.informativeText = active.contains { $0.uploadBusy || $0.zmodemActive }
+            ? L("文件传输将中断。") : L("连接将断开，远端任务可能中断。")
+        alert.addButton(withTitle:L("取消"))
+        alert.addButton(withTitle:action)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+    func close(_ tab: SessionModel) { closeTabs([tab]) }
+    func closeTabs(_ targets: [SessionModel]) {
+        guard confirm(targets,action:L("关闭")) else { return }
+        let ids = Set(targets.map(\.id))
+        if let index = tabs.firstIndex(where: { $0.id == selected }), ids.contains(tabs[index].id) {
+            selected = (tabs[index...].first { !ids.contains($0.id) } ?? tabs[..<index].last { !ids.contains($0.id) })?.id
         }
-        if !ended {
-            let alert = NSAlert(); alert.messageText = L("关闭会话？"); alert.informativeText = L("连接将断开，远端任务可能中断。"); alert.addButton(withTitle:L("关闭"));alert.addButton(withTitle:L("取消"))
-            if alert.runModal() != .alertFirstButtonReturn { return }
-        }
-        tab.disconnect(); tabs.removeAll { $0.id == tab.id }; if selected == tab.id { selected = tabs.last?.id }; focusSelected()
+        targets.forEach { $0.disconnect() }
+        tabs.removeAll { ids.contains($0.id) }
+        focusSelected()
     }
 }
 struct ConnectSheet: View {
@@ -154,6 +183,22 @@ struct ConnectSheet: View {
     @State private var remember = true
     @State private var error = ""
     @State private var passwordVisible = false
+    private func finish(connect: Bool) {
+        host.address = host.address.trimmingCharacters(in:.whitespacesAndNewlines)
+        host.user = host.user.trimmingCharacters(in:.whitespacesAndNewlines)
+        for (invalid,field,message) in [(host.address.isEmpty,"address","请输入主机地址"),(host.user.isEmpty,"user","请输入用户名"),(!(1...65535).contains(host.port),"port","端口必须为 1–65535"),(keyMode && pem.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,"pem","请输入或导入私钥")] {
+            if invalid { error = L(message); invalidField = field; return }
+        }
+        error = ""
+        if host.name.isEmpty { host.name = host.address }
+        let credential = Credential(password:keyMode ? "" : password,pem:keyMode ? pem : "",passphrase:keyMode ? passphrase : "")
+        if connect { submit(host,credential,save,remember && save) }
+        else {
+            do { try WorkspaceModel.shared.saveHost(host,credential:credential,remember:remember) }
+            catch { self.error = error.localizedDescription; return }
+        }
+        password = "";pem = "";passphrase = "";dismiss()
+    }
     private func togglePasswordVisibility() {
         if passwordVisible { passwordVisible = false; return }
         let alert = NSAlert()
@@ -211,16 +256,10 @@ struct ConnectSheet: View {
             Toggle(L("保存主机"),isOn:$save)
             Toggle(L("在本机加密保存凭据"),isOn:$remember).disabled(!save)
             if !error.isEmpty { Text(Localization.message(error)).foregroundStyle(.red) }
-            HStack { Button(L("取消")) { dismiss() }.buttonStyle(AccentButton(primary:false)); Spacer(); Button(L("连接")) {
-                host.address = host.address.trimmingCharacters(in:.whitespacesAndNewlines)
-                host.user = host.user.trimmingCharacters(in:.whitespacesAndNewlines)
-                for (invalid,field,message) in [(host.address.isEmpty,"address","请输入主机地址"),(host.user.isEmpty,"user","请输入用户名"),(!(1...65535).contains(host.port),"port","端口必须为 1–65535"),(keyMode && pem.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,"pem","请输入或导入私钥")] {
-                    if invalid { error = L(message); invalidField = field; return }
-                }
-                error = ""
-                if host.name.isEmpty { host.name = host.address }
-                submit(host,Credential(password:keyMode ? "" : password,pem:keyMode ? pem : "",passphrase:keyMode ? passphrase : ""),save,remember && save)
-                password = "";pem = "";passphrase = "";dismiss()
+            HStack { Button(L("取消")) { dismiss() }.buttonStyle(AccentButton(primary:false)); Spacer()
+                Button(L("保存")) { finish(connect:false) }.disabled(!save)
+                Button(L("连接")) {
+                finish(connect:true)
             }.buttonStyle(AccentButton()).keyboardShortcut(.defaultAction) }
         }.textFieldStyle(.roundedBorder).padding(28).frame(width:490).background(Chrome.panel)
         }.frame(width:490).frame(maxHeight:700)
@@ -230,6 +269,7 @@ struct ConnectSheet: View {
     }
 }
 struct SessionPanel: View {
+    @AppStorage("compactUI") private var compact = false
     @Environment(\.locale) private var uiLocale
     @ObservedObject private var prefs = AppPreferences.shared
     @ObservedObject var session: SessionModel
@@ -245,10 +285,20 @@ struct SessionPanel: View {
                     SessionStatusMark(session:session)
                     Button(L("重新连接"),action:reconnect).buttonStyle(.plain).foregroundStyle(Chrome.mint)
                 } else {
+                    Button {
+                        let picker = NSOpenPanel()
+                        picker.allowsMultipleSelection = true
+                        picker.canChooseDirectories = false
+                        if picker.runModal() == .OK { _ = session.acceptFiles(picker.urls) }
+                    } label: { Image(systemName:"arrow.up.doc") }
+                    .buttonStyle(.plain).help(L("上传文件")).accessibilityLabel(L("上传文件"))
+                    .disabled(session.status != "已连接" || session.uploadBusy || session.zmodemActive)
                     Menu {
                         Text(Localization.message(session.status))
                         Divider()
-                        Button(L("断开")) { session.disconnect() }
+                        Button(L("断开")) {
+                            if WorkspaceModel.shared.confirm([session],action:L("断开")) { session.disconnect() }
+                        }
                         Button(L("重新连接"),action:reconnect)
                         Divider()
                         ForEach([("Esc","\u{1b}"),("Tab","\t"),("Ctrl-C","\u{3}"),("Ctrl-A, D","\u{1}d")],id:\.0) { item in
@@ -257,7 +307,7 @@ struct SessionPanel: View {
                     } label: { Image(systemName:"ellipsis").foregroundStyle(Chrome.secondary) }
                         .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L("会话操作"))
                 }
-            }.padding(.horizontal,18).frame(height:38).background(Chrome.sidebar)
+            }.padding(.horizontal,18).frame(height:compact ? 32 : 38).background(Chrome.sidebar)
             Chrome.stroke.frame(height:1)
             if !session.closed && session.snapshot["ended"] as? Bool == true && session.status != "已断开" {
                 HStack(alignment:.top,spacing:8) {
@@ -266,11 +316,11 @@ struct SessionPanel: View {
                 }.font(.callout).foregroundStyle(Chrome.primary).padding(12).background(Chrome.panel)
             }
             TerminalView(acceptsFiles:session.status == "已连接" && !session.uploadBusy && !session.uploadSheet && !session.zmodemActive,filesDropped:{ session.acceptFiles($0) },frame:session.snapshot,focusRequest:session.focusRequest,input:{ session.send($0,key:$1,paste:$2) },resize:{ session.resize($0,$1) },scroll:{ _ = try? Core.call(["op":"scroll","id":session.handle,"lines":$0]) })
-                .padding(.horizontal,18).padding(.vertical,10).background(Chrome.terminal)
+                .padding(.horizontal,18).padding(.vertical,compact ? 6 : 10).background(Chrome.terminal)
             ZmodemStatus(session:session)
             if !session.uploadMessage.isEmpty {
                 HStack {
-                    Text(Localization.message(session.uploadMessage)).font(.caption).lineLimit(2)
+                    Text(Localization.message(session.uploadMessage)).font(.caption).textSelection(.enabled).help(Localization.message(session.uploadMessage))
                     if session.uploadBusy {
                         ProgressView(value:session.uploadProgress).frame(width:120)
                         Button(L("取消上传")) { session.cancelUpload() }

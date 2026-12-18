@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 
 struct PreferencesView: View {
+    @AppStorage("compactUI") private var compact = false
+    @AppStorage("confirmPaste") private var confirmPaste = true
     @Environment(\.locale) private var uiLocale
     @ObservedObject private var prefs = AppPreferences.shared
     @ObservedObject var workspace: WorkspaceModel
@@ -124,9 +126,11 @@ struct PreferencesView: View {
                             Text("简体中文").tag("zh")
                         }
                         Text(L("语言切换立即生效，不会断开 SSH 会话。")).font(.caption).foregroundStyle(.secondary)
+                        Toggle(L("紧凑布局"),isOn:$compact)
                         Picker(L("界面字号"),selection:$prefs.interfaceSize) { Text(L("小")).tag(-1.0); Text(L("标准")).tag(0.0); Text(L("大")).tag(2.0) }.pickerStyle(.segmented)
-                        Button(L("恢复默认")) { prefs.interfaceSize = 0 }
+                        Button(L("恢复默认")) { prefs.interfaceSize = 0; compact = false }
                     } else {
+                        Toggle(L("粘贴含换行的文本前确认"),isOn:$confirmPaste)
                         Picker(L("等宽字体"),selection:$prefs.terminalFont) { Text(L("系统等宽")).tag("System"); Text("Menlo").tag("Menlo"); Text("Monaco").tag("Monaco"); Text("Source Code Pro").tag("SourceCodePro-Regular") }
                         Stepper(L("字号：{0} pt" ,Int(prefs.terminalSize)),value:$prefs.terminalSize,in:8...28)
                         Text(L("user@server ~ % ls -la\nDocuments  Downloads  README.md\n连接成功 · UTF-8"))

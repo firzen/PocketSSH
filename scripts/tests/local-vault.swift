@@ -97,8 +97,17 @@ final class LocalVaultTests {
         }
         let vault = LocalVault(directory:directory)
         try vault.initialize(password:password,remember:false,initial:records)
+        let profilePassword = secret()
+        let profile = PostgresProfile(name:"test",group:"test",host:"192.0.2.1",
+                                      user:"tester",database:"postgres",password:profilePassword)
+        let profiles = try JSONEncoder().encode([profile])
+        try vault.commit([PostgresProfile.vaultAccount:profiles])
+        try check(try Data(contentsOf:file).range(of:Data(profilePassword.utf8)) == nil)
+        let duplicates = try JSONEncoder().encode([profile,profile])
+        try expectFailure(try vault.commit([PostgresProfile.vaultAccount:duplicates]))
         let restart = LocalVault(directory:directory)
         try restart.unlock(password:password,remember:false)
+        try check(try restart.read(PostgresProfile.vaultAccount) == profiles)
         try check(try restart.read("hosts.v1") == hosts)
         try check(try restart.read("s3.v1") == configData)
     }

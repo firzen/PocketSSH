@@ -1,6 +1,10 @@
 //! PocketSSH shared core. JSON is an in-memory FFI transport, never a log or config.
 mod changes;
 mod crypto;
+#[cfg(feature = "database")]
+mod database;
+#[cfg(all(feature = "database", unix))]
+mod database_tunnel;
 mod onedrive;
 mod single;
 mod ssh;
@@ -37,6 +41,10 @@ fn dispatch(request: &str) -> Result<Value, String> {
     let id = value["id"].as_u64().unwrap_or(0);
     let text = |key: &str| value[key].as_str().unwrap_or("");
     match op {
+        #[cfg(feature = "database")]
+        "pg_open" | "pg_query" | "pg_objects" | "pg_preview" | "pg_close" | "pg_cancel" => {
+            database::dispatch(op, &value)
+        }
         "vault_encrypt" | "vault_decrypt" => {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if text("password").chars().count() < 6 {
@@ -69,7 +77,12 @@ fn dispatch(request: &str) -> Result<Value, String> {
         "current_directory" => ssh::current_directory(id),
         "zmodem" => ssh::zmodem(id, &value),
         "upload_check" => ssh::upload_check(id, text("directory"), text("name")),
-        "upload_file" => ssh::upload_file(id, text("local"), text("directory"), value["overwrite"].as_bool().unwrap_or(false)),
+        "upload_file" => ssh::upload_file(
+            id,
+            text("local"),
+            text("directory"),
+            value["overwrite"].as_bool().unwrap_or(false),
+        ),
         "transfer_status" => ssh::transfer_status(id, value["cancel"].as_bool().unwrap_or(false)),
         "frame" => ssh::frame(id, value["revision"].as_u64().unwrap_or(0)),
         "trust" => ssh::trust(id, value["accept"].as_bool().unwrap_or(false)),
@@ -84,45 +97,97 @@ fn dispatch(request: &str) -> Result<Value, String> {
             value["rows"].as_u64().unwrap_or(24).clamp(2, 120) as u16,
             value["cols"].as_u64().unwrap_or(80).clamp(10, 300) as u16,
         ),
+        "history" => ssh::history(id),
         "scroll" => ssh::scroll(id, value["lines"].as_i64().unwrap_or(0)),
         "close" => Ok(ssh::close(id)),
         "onedrive_auth_begin" => onedrive::begin(text("platform")),
-        "onedrive_auth_exchange" => onedrive::exchange(text("platform"),text("callback"),text("state"),text("verifier")),
+        "onedrive_auth_exchange" => onedrive::exchange(
+            text("platform"),
+            text("callback"),
+            text("state"),
+            text("verifier"),
+        ),
         "onedrive_auth_refresh" => onedrive::refresh(text("refresh_token")),
         "onedrive_test" | "onedrive_sync" | "onedrive_rebuild" => {
-            let mut store=onedrive::OneDrive::new(text("access_token"))?;
-            let target=store.target.clone();
-            if !text("target").is_empty() && text("target")!=target {return Err("OneDrive 账号已变化，请重新登录并手动同步".into());}
-            if op=="onedrive_test" {
-                use single::Store;
-                return Ok(json!({"target":target,"count":usize::from(store.read_current()?.is_some())}));
+            let mut store = onedrive::OneDrive::new(text("access_token"))?;
+            let target = store.target.clone();
+            if !text("target").is_empty() && text("target") != target {
+                return Err("OneDrive 账号已变化，请重新登录并手动同步".into());
             }
-            let rebuild=op=="onedrive_rebuild";
-            if rebuild && value["confirmed"].as_bool()!=Some(true) {return Err("重建同步空间需要明确确认".into());}
-            let hosts=serde_json::from_value(value["hosts"].clone()).map_err(|_|"主机资料无效")?;
-            let mut result=single::synchronize(&mut store,text("password"),hosts,
-                value.get("baseline").filter(|v|!v.is_null()).map(|v|serde_json::from_value(v.clone())).transpose().map_err(|_|"同步基准无效")?,rebuild)?;
-            result["target"]=json!(target);Ok(result)
+            if op == "onedrive_test" {
+                use single::Store;
+                return Ok(
+                    json!({"target":target,"count":usize::from(store.read_current()?.is_some())}),
+                );
+            }
+            let rebuild = op == "onedrive_rebuild";
+            if rebuild && value["confirmed"].as_bool() != Some(true) {
+                return Err("重建同步空间需要明确确认".into());
+            }
+            let hosts =
+                serde_json::from_value(value["hosts"].clone()).map_err(|_| "主机资料无效")?;
+            let mut result = single::synchronize_workspace(
+                &mut store,
+                text("password"),
+                hosts,
+                value
+                    .get("baseline")
+                    .filter(|v| !v.is_null())
+                    .map(|v| serde_json::from_value(v.clone()))
+                    .transpose()
+                    .map_err(|_| "同步基准无效")?,
+                rebuild,
+                profile_list(&value, "postgres")?,
+                profile_list(&value, "postgres_baseline")?,
+            )?;
+            result["target"] = json!(target);
+            Ok(result)
         }
         "s3_test" | "sync" | "sync_rebuild" => {
             let config: storage::S3Config =
                 serde_json::from_value(value["config"].clone()).map_err(|_| "S3 配置无效")?;
             let mut s3 = storage::S3::new(config)?;
-            if op=="s3_test" {
+            if op == "s3_test" {
                 use single::Store;
-                let count=usize::from(s3.read_current()?.is_some());
+                let count = usize::from(s3.read_current()?.is_some());
                 Ok(json!({"count":count,"message":"连接成功；上传权限将在同步时验证"}))
             } else {
-                let rebuild=op=="sync_rebuild";
-                if rebuild && value["confirmed"].as_bool()!=Some(true) {return Err("重建同步空间需要明确确认".into());}
-                let hosts=serde_json::from_value(value["hosts"].clone()).map_err(|_|"主机资料无效")?;
-                single::synchronize(&mut s3,text("password"),hosts,
-                    value.get("baseline").filter(|v|!v.is_null()).map(|v|serde_json::from_value(v.clone())).transpose().map_err(|_|"同步基准无效")?,rebuild)
+                let rebuild = op == "sync_rebuild";
+                if rebuild && value["confirmed"].as_bool() != Some(true) {
+                    return Err("重建同步空间需要明确确认".into());
+                }
+                let hosts =
+                    serde_json::from_value(value["hosts"].clone()).map_err(|_| "主机资料无效")?;
+                single::synchronize_workspace(
+                    &mut s3,
+                    text("password"),
+                    hosts,
+                    value
+                        .get("baseline")
+                        .filter(|v| !v.is_null())
+                        .map(|v| serde_json::from_value(v.clone()))
+                        .transpose()
+                        .map_err(|_| "同步基准无效")?,
+                    rebuild,
+                    profile_list(&value, "postgres")?,
+                    profile_list(&value, "postgres_baseline")?,
+                )
             }
         }
 
         _ => Err("未知操作".into()),
     }
+}
+fn profile_list(request: &Value, key: &str) -> Result<Option<Vec<Value>>, String> {
+    request
+        .get(key)
+        .map(|value| {
+            value
+                .as_array()
+                .cloned()
+                .ok_or_else(|| "数据库连接资料无效".into())
+        })
+        .transpose()
 }
 fn rebuild_suggested(error: &str) -> bool {
     matches!(
@@ -133,7 +198,8 @@ fn rebuild_suggested(error: &str) -> bool {
             | "盐无效"
             | "密文无效"
             | "远端版本摘要不匹配"
-            | "远端资料格式无效" | "云端资料格式无效"
+            | "远端资料格式无效"
+            | "云端资料格式无效"
             | "不支持的资料版本"
             | "远端版本链不完整"
             | "远端版本链无有效末端"

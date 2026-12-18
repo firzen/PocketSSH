@@ -32,7 +32,23 @@ import AppKit
         var pasted = ""
         canvas.input = { text,key,paste in precondition(!key && paste); pasted = text }
         let event = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,timestamp:0,windowNumber:window.windowNumber,context:nil,characters:"v",charactersIgnoringModifiers:"v",isARepeat:false,keyCode:9)!
-        precondition(canvas.performKeyEquivalent(with:event)); precondition(pasted == "bc中\nxy")
+        func paste(answer: NSApplication.ModalResponse) {
+            let timer = Timer(timeInterval:0.1,repeats:true) { _ in
+                if NSApp.modalWindow != nil { NSApp.stopModal(withCode:answer) }
+            }
+            RunLoop.main.add(timer,forMode:.modalPanel)
+            defer { timer.invalidate() }
+            window.makeFirstResponder(canvas)
+            precondition(canvas.performKeyEquivalent(with:event))
+        }
+        paste(answer:.alertFirstButtonReturn)
+        precondition(pasted.isEmpty)
+        paste(answer:.alertSecondButtonReturn)
+        precondition(pasted == "bc中\nxy")
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString("abc\r\n",forType:.string)
+        paste(answer:.alertThirdButtonReturn)
+        precondition(pasted == "abc")
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString("bc中\nxy",forType:.string)
         canvas.snapshot = ["rows":2,"cols":10,"text":"new"]
         canvas.copy(nil)
         precondition(NSPasteboard.general.string(forType:.string) == "bc中\nxy")

@@ -37,7 +37,17 @@ internal sealed class TerminalView : FrameworkElement
         if (modifiers.HasFlag(ModifierKeys.Control) && modifiers.HasFlag(ModifierKeys.Shift) && e.Key == Key.C)
         { if (Frame.ValueKind == JsonValueKind.Object) Clipboard.SetText(Frame.GetProperty("text").GetString() ?? ""); e.Handled = true; return; }
         if ((modifiers.HasFlag(ModifierKeys.Control) && modifiers.HasFlag(ModifierKeys.Shift) && e.Key == Key.V) || (modifiers.HasFlag(ModifierKeys.Shift) && e.Key == Key.Insert))
-        { if (Clipboard.ContainsText()) Send(Clipboard.GetText(), paste: true); e.Handled = true; return; }
+        {
+            e.Handled = true;
+            if (!Clipboard.ContainsText()) return;
+            var text = Clipboard.GetText();
+            if ((text.Contains('\n') || text.Contains('\r')) &&
+                MessageBox.Show(Window.GetWindow(this), "粘贴内容包含换行，可能直接执行命令。继续粘贴？\n\n" +
+                    (text.Length > 400 ? text[..400] + "…" : text), "PocketSSH",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            Send(text, paste: true);
+            return;
+        }
         bool application = Frame.ValueKind == JsonValueKind.Object && Frame.GetProperty("applicationCursor").GetBoolean();
         var prefix = application ? "\x1bO" : "\x1b[";
         string? text = e.Key switch
