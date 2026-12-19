@@ -942,7 +942,11 @@ struct PostgresProfileEditor: View {
     let isNew: Bool
     @State private var error = ""
     @State private var testSucceeded = false
-    @State private var testedSettings: PostgresProfile?
+    @State private var portText = ""
+    @State private var saveOnConnect = true
+    private var validPort: Bool {
+        portText.allSatisfy { $0.isASCII && $0.isNumber } && (UInt16(portText) ?? 0) > 0
+    }
     let hosts: [Host]
     let save: (PostgresProfile) throws -> Void
     let connect: (PostgresProfile,Bool,PostgresProfile?) async throws -> Void
@@ -955,56 +959,119 @@ struct PostgresProfileEditor: View {
 
     private func resetTest() { testSucceeded = false; error = "" }
 
-    var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            SheetHeading(title:"PostgreSQL",subtitle:L("连接名称"),symbol:"cylinder")
-            Form {
-                TextField(L("连接名称"),text:$profile.name)
-                TextField(L("分组"),text:$profile.group)
-                HStack {
-                    TextField(L("主机地址"),text:$profile.host)
-                    TextField(L("端口"),value:$profile.port,format:.number).frame(width:95)
+    private func field(_ title: String, _ value: Binding<String>) -> some View {
+        GridRow {
+            Text(title)
+            TextField(title, text: value).labelsHidden()
+        }
+    }
+
+    private var settings: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+            GridRow {
+                Text(L("连接名称")).frame(minWidth: 72, alignment: .trailing).gridColumnAlignment(.trailing)
+                TextField(L("连接名称"), text: $profile.name).labelsHidden()
+            }
+            field(L("分组"), $profile.group)
+            GridRow {
+                Text(L("主机地址"))
+                HStack(spacing: 8) {
+                    TextField(L("主机地址"), text: $profile.host).labelsHidden()
+                    Text(L("端口"))
+                    TextField(L("端口"), text: $portText).labelsHidden().frame(width: 64)
+                        .onChange(of: portText) { _, value in
+                            resetTest()
+                            if validPort, let port = UInt16(value) { profile.port = port }
+                        }
                 }
-                TextField(L("用户名"),text:$profile.user)
-                TextField(L("数据库名"),text:$profile.database)
+            }
+            if !validPort {
+                GridRow {
+                    Color.clear.frame(width: 0, height: 0)
+                    Text(L("端口必须为 1–65535")).foregroundStyle(.red).font(.caption)
+                }
+            }
+            field(L("用户名"), $profile.user)
+            field(L("数据库名"), $profile.database)
+            GridRow {
+                Text(L("密码"))
                 HStack {
                     Group {
                         if passwordVisible { TextField(L("密码"),text:$enteredPassword) }
                         else { SecureField(L("密码"),text:$enteredPassword) }
-                    }
+                    }.labelsHidden()
                     Button { passwordVisible.toggle() } label: {
                         Image(systemName:passwordVisible ? "eye.slash" : "eye")
                     }.buttonStyle(.borderless)
                         .accessibilityLabel(L(passwordVisible ? "隐藏密码" : "显示密码"))
                         .help(L(passwordVisible ? "隐藏密码" : "显示密码"))
                 }
-                Toggle(L("加密保存数据库密码"),isOn:$remember)
-                Toggle(L("以读写模式连接"),isOn:$writable)
-                DisclosureGroup(isExpanded:$advanced) {
-                Picker(L("SSH 隧道"),selection:$profile.sshHostID) {
+            }
+            GridRow {
+                Color.clear.frame(width: 0, height: 0)
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(L("加密保存数据库密码"), isOn: $remember)
+                    Toggle(L("连接时保存配置"), isOn: $saveOnConnect)
+                }
+            }
+            GridRow {
+                Text(L("连接模式"))
+                Picker(L("连接模式"), selection: $writable) {
+                    Text(L("只读")).tag(false)
+                    Text(L("读写")).tag(true)
+                }.labelsHidden().pickerStyle(.segmented)
+            }
+        }
+    }
+
+    private var security: some View {
+        DisclosureGroup(isExpanded: $advanced) {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker(L("SSH 隧道"), selection: $profile.sshHostID) {
                     Text(L("直接连接")).tag(UUID?.none)
                     ForEach(hosts) { Text($0.name).tag(Optional($0.id)) }
                 }
-                Picker("TLS",selection:$profile.tls) {
+                Picker("TLS", selection: $profile.tls) {
                     Text(L("验证证书和主机名")).tag(PostgresProfile.TLS.verifyFull)
-                    Text(L("关闭")).tag(PostgresProfile.TLS.disabled)
+                    Text(L("关闭 TLS")).tag(PostgresProfile.TLS.disabled)
                 }
                 if profile.tls == .verifyFull {
-                    TextField("CA PEM",text:Binding(get:{ profile.ca ?? "" },set:{ profile.ca = $0.isEmpty ? nil : $0 }),axis:.vertical)
+                    TextField("CA PEM", text: Binding(get: { profile.ca ?? "" }, set: { profile.ca = $0.isEmpty ? nil : $0 }), axis: .vertical)
+                        .lineLimit(1...4)
+                } else {
+                    Text(L("关闭 TLS 后，数据库流量可能以明文传输。")).font(.caption).foregroundStyle(.orange)
                 }
-                } label: {
-                    HStack {
-                        Text(L("SSH 隧道与 TLS"))
-                        Spacer()
-                        if profile.sshHostID != nil { Text("SSH") }
-                        Text(profile.tls == .disabled ? L("关闭 TLS") : "TLS")
-                            .foregroundStyle(profile.tls == .disabled ? Color.orange : Color.secondary)
-                    }
-                }
-            }.disabled(working)
+            }.padding(.top, 8)
+        } label: {
+            HStack {
+                Text(L("SSH 隧道与 TLS"))
+                Spacer()
+                Text(profile.sshHostID == nil ? L("直接连接") : "SSH").foregroundStyle(.secondary)
+                Text("·").foregroundStyle(.secondary)
+                Text(profile.tls == .disabled ? L("TLS 已关闭") : "TLS")
+                    .foregroundStyle(profile.tls == .disabled ? Color.orange : Color.secondary)
+            }
+        }
+    }
+
+    private func showFailure(_ failure: Error) {
+        if profile.tls == .verifyFull, (failure as? CoreFailure)?.message == "服务器不支持 TLS" {
+            advanced = true
+            error = L("服务器不支持 TLS。请检查服务器设置，或手动关闭 TLS 后重试。")
+        } else {
+            error = failure.localizedDescription
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SheetHeading(title: "PostgreSQL", subtitle: L(isNew ? "新建连接" : "编辑连接"), symbol: "cylinder")
+            settings.disabled(working)
+            Divider()
+            security.disabled(working)
+            Divider()
             if !error.isEmpty { Text(error).foregroundStyle(testSucceeded ? Chrome.mint : Color.red) }
             HStack {
-                Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
                 Button(L("测试连接")) {
                     var copy = profile
                     copy.password = enteredPassword
@@ -1014,52 +1081,43 @@ struct PostgresProfileEditor: View {
                     Task {
                         defer { testing = false }
                         do {
-                            var fallback = false
-                            do { try await test(copy) }
-                            catch let failure as CoreFailure where copy.tls == .verifyFull
-                                && copy.ca?.isEmpty != false && failure.message == "服务器不支持 TLS" {
-                                copy.tls = .disabled
-                                try await test(copy)
-                                fallback = true
-                            }
-                            if fallback { profile.tls = .disabled; advanced = true }
-                            testedSettings = profile
+                            try await test(copy)
                             testSucceeded = true
-                            let status = fallback ? L("服务器不支持 TLS，关闭 TLS 后测试成功") : L("数据库连接成功")
-                            self.error = status + " · " + String(Int(Date().timeIntervalSince(start) * 1000)) + " ms"
-                        } catch { self.error = error.localizedDescription }
+                            self.error = L("数据库连接成功") + " · " + String(Int(Date().timeIntervalSince(start) * 1000)) + " ms"
+                        } catch { showFailure(error) }
                     }
-                }.disabled(working)
+                }.disabled(working || !validPort)
                 if working { ProgressView().controlSize(.mini) }
                 Spacer()
+                Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
                 Button(L("保存")) {
                     var copy = profile
                     copy.password = remember ? enteredPassword : nil
                     do { try save(copy); dismiss() }
                     catch { testSucceeded = false; self.error = error.localizedDescription }
-                }.disabled(working)
-                Button(L("连接")) {
+                }.disabled(working || !validPort)
+                Button(L(saveOnConnect ? "保存并连接" : "连接")) {
                     var copy = profile
                     copy.password = enteredPassword
                     var saved = copy
                     saved.password = remember ? enteredPassword : nil
-                    let record = remember || !isNew ? saved : nil
+                    let record = saveOnConnect ? saved : nil
                     connecting = true
                     resetTest()
                     Task {
                         defer { connecting = false }
                         do { try await connect(copy,writable,record); dismiss() }
-                        catch { self.error = error.localizedDescription }
+                        catch { showFailure(error) }
                     }
-                }.keyboardShortcut(.defaultAction).buttonStyle(AccentButton()).disabled(working)
-            }
-        }.padding(28).frame(width:490).background(Chrome.panel)
+                }.keyboardShortcut(.defaultAction).buttonStyle(AccentButton(verticalPadding: 0, height: 30)).disabled(working || !validPort)
+            }.controlSize(.large)
+        }.padding(28).frame(width:540).background(Chrome.panel)
         .interactiveDismissDisabled(working)
-        .onChange(of: profile) { _, value in
-            if value != testedSettings { resetTest() }
+        .onChange(of: profile) { _, _ in
+            resetTest()
         }
         .onChange(of: enteredPassword) { _, _ in resetTest() }
-        .onAppear { enteredPassword = profile.password ?? ""; remember = isNew || profile.password != nil }
+        .onAppear { portText = String(profile.port); enteredPassword = profile.password ?? ""; remember = isNew || profile.password != nil }
         .onDisappear { passwordVisible = false; enteredPassword = "" }
     }
 }

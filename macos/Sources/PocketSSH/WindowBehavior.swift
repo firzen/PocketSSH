@@ -8,6 +8,68 @@ enum MainWindowActions {
     }
 }
 
+/// Keep the same observer while the unlock screen gives way to the workspace.
+struct MainWindowSize: NSViewRepresentable {
+    func makeNSView(context: Context) -> MainWindowSizeAnchor { MainWindowSizeAnchor() }
+    func updateNSView(_ view: MainWindowSizeAnchor, context: Context) {}
+}
+
+final class MainWindowSizeAnchor: NSView {
+    var defaults = UserDefaults.standard
+    private let key = "workspace.windowSize"
+    private var transitioning = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self)
+        transitioning = false
+        guard let window else { return }
+        center.addObserver(self, selector: #selector(saveSize), name: NSWindow.didEndLiveResizeNotification, object: window)
+        center.addObserver(self, selector: #selector(closeWindow), name: NSWindow.willCloseNotification, object: window)
+        center.addObserver(self, selector: #selector(saveSize), name: NSApplication.willTerminateNotification, object: NSApp)
+        center.addObserver(self, selector: #selector(enterFullScreen), name: NSWindow.willEnterFullScreenNotification, object: window)
+        center.addObserver(self, selector: #selector(exitFullScreen), name: NSWindow.didExitFullScreenNotification, object: window)
+        // Let SwiftUI finish applying the initial scene frame before restoring the size.
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.window === window else { return }
+            self.restoreSize(window)
+        }
+    }
+
+    @objc private func closeWindow() {
+        saveSize()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func enterFullScreen() {
+        saveSize()
+        transitioning = true
+    }
+    @objc private func exitFullScreen() { transitioning = false }
+
+    @objc private func saveSize() {
+        guard let window, !transitioning, !window.styleMask.contains(.fullScreen) else { return }
+        let size = window.frame.size
+        defaults.set([size.width, size.height], forKey: key)
+    }
+
+    private func restoreSize(_ window: NSWindow) {
+        guard !transitioning, !window.styleMask.contains(.fullScreen),
+              let values = defaults.array(forKey: key) as? [Double], values.count == 2,
+              values.allSatisfy({ $0.isFinite && $0 > 0 }),
+              let screen = window.screen ?? NSScreen.main else { return }
+        let bounds = screen.visibleFrame
+        var frame = window.frame
+        let top = frame.maxY
+        frame.size.width = min(bounds.width, max(window.minSize.width, values[0]))
+        frame.size.height = min(bounds.height, max(window.minSize.height, values[1]))
+        frame.origin.x = max(bounds.minX, min(frame.minX, bounds.maxX - frame.width))
+        frame.origin.y = max(bounds.minY, min(top, bounds.maxY) - frame.height)
+        if frame != window.frame { window.setFrame(frame, display: true) }
+    }
+}
+
 /// Handle the shortcut before AppKit dispatches its default Close Window command.
 struct SessionWindowShortcuts: NSViewRepresentable {
     var closeSession: () -> Bool

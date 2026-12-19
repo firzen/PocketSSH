@@ -65,6 +65,43 @@ private func require(_ value: Bool, _ message: String) throws {
         try require(reopened == 1,"Reopen did not request the main window")
         MainWindowActions.reopen = nil
         anchor.stopMonitoring()
+
+        let suite = "PocketSSH.WindowTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        func mainWindow() -> NSWindow {
+            let w = NSWindow(contentRect:NSRect(x:40,y:40,width:400,height:300),
+                             styleMask:[.titled,.resizable,.closable],backing:.buffered,defer:false)
+            w.isReleasedWhenClosed = false
+            let sizeAnchor = MainWindowSizeAnchor()
+            sizeAnchor.defaults = defaults
+            w.contentView = sizeAnchor
+            RunLoop.main.run(until:Date().addingTimeInterval(0.05))
+            return w
+        }
+        let first = mainWindow()
+        try require(first.frame.width == 400,"First open changed default width")
+        first.setContentSize(NSSize(width:531,height:346))
+        let expected = first.frame.size
+        first.close()
+        let second = mainWindow()
+        try require(second.frame.size == expected,"Close and reopen lost the window size")
+        second.setContentSize(NSSize(width:565,height:370))
+        let normal = second.frame.size
+        NotificationCenter.default.post(name:NSWindow.willEnterFullScreenNotification,object:second)
+        second.setContentSize(NSSize(width:710,height:480))
+        second.close()
+        let third = mainWindow()
+        try require(third.frame.size == normal,"Full screen overwrote normal window size")
+        third.setContentSize(NSSize(width:615,height:385))
+        let beforeQuit = third.frame.size
+        NotificationCenter.default.post(name:NSApplication.willTerminateNotification,object:NSApp)
+        third.contentView = nil
+        third.close()
+        let fourth = mainWindow()
+        try require(fourth.frame.size == beforeQuit,"Quit lost the window size")
+        fourth.close()
+        print("PASS: default size, window close, full-screen guard, quit notification and reopen")
         print("PASS: active session, last session, empty window, cancellation, shortcut scope, sheet, Dock reopen")
     }
 }

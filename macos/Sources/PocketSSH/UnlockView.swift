@@ -12,8 +12,10 @@ struct UnlockedWorkspace: View {
         Group {
             if unlocked { Workspace() }
             else if checked { UnlockView(initialError:error) { unlocked = true } }
-            else { ProgressView(L("正在解锁本机资料…")).frame(minWidth:1000,minHeight:680) }
+            else { ProgressView(L("正在解锁本机资料…")) }
         }
+        .frame(minWidth:900,minHeight:600)
+        .background(MainWindowSize())
         .onAppear { MainWindowActions.reopen = { openWindow(id:"workspace") } }
         .task {
             guard !checked else { return }
@@ -91,7 +93,7 @@ struct UnlockView: View {
                 }
             }.textFieldStyle(.roundedBorder).padding(32).frame(width:490)
                 .background(Chrome.panel,in:RoundedRectangle(cornerRadius:16)).disabled(busy)
-        }.frame(maxWidth:.infinity,maxHeight:.infinity).frame(minWidth:1000,minHeight:680)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
             .background(Chrome.background).foregroundStyle(Chrome.primary)
             .onAppear { error = initialError; passwordFocused = true }
             .onDisappear { password = ""; confirm = "" }

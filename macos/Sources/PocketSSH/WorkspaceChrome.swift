@@ -20,8 +20,10 @@ enum Chrome {
 
 struct AccentButton: ButtonStyle {
     var primary = true
+    var verticalPadding: CGFloat = 10
+    var height: CGFloat? = nil
     func makeBody(configuration:Configuration) -> some View {
-        configuration.label.font(.system(size:12,weight:.semibold)).padding(.horizontal,15).padding(.vertical,10)
+        configuration.label.font(.system(size:12,weight:.semibold)).padding(.horizontal,15).padding(.vertical,verticalPadding).frame(height:height)
             .foregroundStyle(primary ? Chrome.onAccent : Chrome.primary)
             .background(primary ? Chrome.mint.opacity(configuration.isPressed ? 0.7 : 1) : Chrome.primary.opacity(configuration.isPressed ? 0.10 : 0.055),in:RoundedRectangle(cornerRadius:8))
     }
