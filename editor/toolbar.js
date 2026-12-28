@@ -136,6 +136,7 @@ export function toolbar(active,label,command,send){
       tabs[selected].setAttribute("aria-expanded","false")
       selected=null
       tray.hidden=true
+      send("noteTools",false)
       for(const field of document.querySelectorAll(".tiptap"))field.removeAttribute("inputmode")
       return true
     }
@@ -147,6 +148,7 @@ export function toolbar(active,label,command,send){
       tabs[id].setAttribute("aria-expanded","true")
       for(const section of tray.children)section.hidden=section.dataset.sheet!==id
       tray.hidden=false
+      send("noteTools",true)
       tray.scrollTop=0
       active().view.dom.setAttribute("inputmode","none")
       send("hideKeyboard",true)
@@ -188,7 +190,7 @@ export function toolbar(active,label,command,send){
         row("clear")
         buttons.clear.append(label("clear"))
       }else if(id==="paragraphStyle"){
-        row("list","ordered","quote")
+        row("list","ordered","task","quote")
         const group=row()
         for(const [name,svg] of [["outdent",IndentDecrease],["indent",IndentIncrease]]){
           const b=button(group,label(name),()=>choose(name))
@@ -205,7 +207,7 @@ export function toolbar(active,label,command,send){
         }
       }
     }
-    strip.append(buttons.task,buttons.undo,buttons.redo,buttons.find)
+    strip.append(buttons.undo,buttons.redo)
     document.querySelector("#panes").addEventListener("pointerdown",dismiss,true)
     function update(ed,level,live){
       levels.forEach((b,i)=>b.setAttribute("aria-pressed",String((level||0)===i)))

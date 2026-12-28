@@ -1,7 +1,6 @@
 package com.example.pocketssh
 
 import android.app.Activity
-import android.app.Dialog
 import android.content.*
 import android.net.Uri
 import android.os.*
@@ -16,9 +15,9 @@ import java.util.concurrent.Executors
 internal class NoteEditor(
     private val owner:Activity,private var note:JSONObject,private val images:NoteImages,
     private val existing:Map<String,String>,private val light:Boolean,
-    private val commit:(JSONObject)->Unit,private val closed:(Boolean)->Unit
+    private val commit:(JSONObject)->Unit,private val picking:(NoteEditor)->Unit,private val closed:()->Unit
 ) {
-    private val dialog=Dialog(owner,if(light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme)
+    val id = note.getString("id")
     private val web=WebView(owner)
     private val handler=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
@@ -26,7 +25,9 @@ internal class NoteEditor(
     private val undo=linkedMapOf<String,ByteArray>()
     private var draft=note.getString("text")
     private var dirty=false
-    private var changed=false
+    val canSync get() = !dirty && imports==0
+    private var imports=0
+    fun rename(title:String) { note.put("title",title) }
     private var disposed=false
     private var ready=false
     private var mode="live"
@@ -76,7 +77,22 @@ internal class NoteEditor(
             .put("remove",L("删除表格"))
             .put("link",L("链接")))
     private val summary=TextView(owner)
+    private val header=LinearLayout(owner)
+    private var keyboardVisible=false
+    private var toolsVisible=false
+    private var saveFailed=false
+
+    private fun updateKeyboardState() {
+        if(ready) js("document.body.classList.toggle('ime-closed',${!keyboardVisible})")
+    }
+    private fun updateChrome() {
+        val compact=keyboardVisible || toolsVisible
+        header.visibility=if(compact) View.GONE else View.VISIBLE
+        summary.visibility=if(compact && !saveFailed) View.GONE else View.VISIBLE
+    }
     private fun showStatus(failed:Boolean=false) {
+        saveFailed=failed
+        updateChrome()
         val time=note.optDouble("modified",Double.NaN)
         val state=when {
             failed -> L("保存失败")
@@ -116,24 +132,24 @@ internal class NoteEditor(
             }
             commit(next)
             refs.forEach { undo.remove(it) }
-            note=next;dirty=false;changed=true;showStatus()
+            note=next;dirty=false;showStatus()
             true
         } catch(_:Exception) { showStatus(true);toast(L("便签保存失败"));false }
     }
-    private fun back() {
-        if(!ready) { finish();return }
+    fun back(leave: () -> Unit) {
+        if (!ready) { leave(); return }
         web.evaluateJavascript("window.notes.back()") { handled ->
-            if(!disposed && handled!="true") finish()
+            if (!disposed && handled != "true") leave()
         }
     }
-    private fun finish() {
-        if(!ready) { dialog.dismiss();return }
+    fun finish() {
+        if (!ready) { closed(); return }
         web.evaluateJavascript("window.notes.snapshot().text") { raw ->
             if(disposed) return@evaluateJavascript
             val text=runCatching { JSONTokener(raw).nextValue() as String }.getOrNull()
             if(text==null) { toast(L("便签保存失败"));return@evaluateJavascript }
             update(text)
-            if(save()) dialog.dismiss()
+            if(save()) closed()
         }
     }
     fun importImage(uri:Uri)=insert {
@@ -151,9 +167,11 @@ internal class NoteEditor(
         }
     }
     private fun insert(load:()->ByteArray) {
+        imports++
         worker.execute {
             val result=runCatching { images.insert(load(),existing+keys) }
             handler.post {
+                imports--
                 if(!disposed) result.onSuccess { (id,key) ->
                     keys[id]=key
                     js("notes.image('$id')")
@@ -170,17 +188,25 @@ internal class NoteEditor(
                         val start=options().put("text",draft).put("position",JSONArray(listOf(0,0,0)))
                         js("notes.start($start)")
                         ready=true
+                        updateKeyboardState()
                     }
                     "edit" -> update(value)
                     "save" -> save()
+                    "noteTools" -> {
+                        toolsVisible=value=="true"
+                        updateChrome()
+                    }
                     "hideKeyboard" -> (owner.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                         .hideSoftInputFromWindow(web.windowToken,0)
                     "copy" -> (owner.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                         .setPrimaryClip(ClipData.newPlainText("Markdown",value))
                     "link" -> if(Uri.parse(value).scheme in listOf("https","http"))
                         runCatching { owner.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(value))) }
-                    "pickImage" -> if(ready && mode!="read") owner.startActivityForResult(
+                    "pickImage" -> if(ready && mode!="read") {
+                        picking(this@NoteEditor)
+                        owner.startActivityForResult(
                         Intent(Intent.ACTION_OPEN_DOCUMENT).apply { this.type="image/*";addCategory(Intent.CATEGORY_OPENABLE) },82)
+                    }
                     "image" -> insert { decode(value) }
                     "tableError" -> toast(L("请将光标放在可编辑的表格单元格中"))
                     "imageError" -> toast(L("请选择有效图片，单张不超过 16 MiB"))
@@ -216,81 +242,110 @@ internal class NoteEditor(
             } catch(_:Exception) { blocked() }
         }
     }
-    fun show() {
+    fun createPage(): View {
         for(id in references(draft)) keys[id]=existing.getValue(id)
-        val root=LinearLayout(owner).apply { orientation=LinearLayout.VERTICAL;setBackgroundColor(if(light) 0xfffafbf7.toInt() else 0xff121920.toInt()) }
+        val root=LinearLayout(owner).apply { orientation=LinearLayout.VERTICAL }
         fun dp(value:Int)=(value*owner.resources.displayMetrics.density).toInt()
-        val header=LinearLayout(owner).apply {
-            gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(56)
-            setBackgroundColor(if(light) 0xffffffff.toInt() else 0xff121920.toInt())
-        }
         val ink=if(light) 0xff202326.toInt() else 0xffe6e6e6.toInt()
-        fun button(title:String,run:(View)->Unit)=Button(owner).apply {
-            text=title;isAllCaps=false;setTextColor(ink);background=null;minWidth=dp(52);minimumWidth=dp(52)
-            setPadding(dp(8),0,dp(8),0);setOnClickListener(run)
+        val paper=if(light) android.graphics.Color.WHITE else 0xff121920.toInt()
+        root.setBackgroundColor(paper)
+        header.gravity=Gravity.CENTER_VERTICAL
+        val modes=linkedMapOf("live" to L("实时编辑"), "source" to L("源码"),
+            "split" to L("分栏"), "read" to L("阅读"))
+        val modeButton=Button(owner,null,android.R.attr.borderlessButtonStyle).apply {
+            isAllCaps=false
+            textSize=14f
+            setTextColor(ink)
+            gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(16),0,dp(16),0)
         }
-        header.addView(button("‹") { finish() }.apply {
-            contentDescription=L("返回");textSize=32f;includeFontPadding=false
-            layoutParams=LinearLayout.LayoutParams(dp(52),dp(52))
-        })
-        val title=LinearLayout(owner).apply { orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER }
-        title.addView(TextView(owner).apply {
-            text=note.getString("title");setTextColor(ink);textSize=17f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
-        })
-        title.addView(summary.apply {
-            textSize=11f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
-            setTextColor(if(light) 0xff707580.toInt() else 0xffa4afbf.toInt())
-        })
-        showStatus()
-        header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
-        val menuButton=button("⋯") { anchor ->
+        var canSplit=false
+        var previousEditMode="live"
+        fun selectMode(id:String) {
+            mode=id
+            if(id!="read") previousEditMode=id
+            modeButton.text=modes.getValue(id)+"  ▾"
+            modeButton.contentDescription=modes.getValue(id)
+            if(ready) js("notes.configure("+options()+")")
+        }
+        selectMode(mode)
+        web.addOnLayoutChangeListener { _,left,_,right,_,_,_,_,_ ->
+            if(right<=left) return@addOnLayoutChangeListener
+            // Leave room for two text columns after the workspace sidebar.
+            canSplit=right-left>=dp(420)
+            if(!canSplit && previousEditMode=="split") previousEditMode="source"
+            if(mode=="split" && !canSplit) selectMode("source")
+        }
+        modeButton.setOnClickListener { anchor ->
             PopupMenu(owner,anchor).apply {
-                for((id,title) in listOf("live" to L("实时编辑"),"source" to L("源码"),"split" to L("分栏"),"read" to L("阅读"))) {
-                    menu.add(title).apply { isCheckable=true;isChecked=mode==id }.setOnMenuItemClickListener {
-                        mode=id;anchor.contentDescription=title
-                        if(ready) js("notes.configure("+options()+")")
-                        true
-                    }
-                }
-                for((id,caption) in listOf("find" to L("查找"),"save" to L("保存"))) {
-                    if(mode=="read" && id=="save") continue
-                    menu.add(caption).setOnMenuItemClickListener { if(ready) js("notes.command('$id')");true }
+                for((id,title) in modes) {
+                    if(id=="split" && !canSplit) continue
+                    menu.add(title).apply { isCheckable=true;isChecked=mode==id }
+                        .setOnMenuItemClickListener {
+                            if(id!="split" || canSplit) selectMode(id)
+                            true
+                        }
                 }
             }.show()
-        }.apply {
-            contentDescription=L("实时编辑");textSize=23f
-            layoutParams=LinearLayout.LayoutParams(dp(52),dp(52))
         }
-        title.setOnClickListener { menuButton.performClick() }
-        header.addView(menuButton)
+        header.addView(modeButton,LinearLayout.LayoutParams(-2,dp(48)))
+        header.addView(Space(owner),LinearLayout.LayoutParams(0,1,1f))
+        header.addView(ImageButton(owner,null,android.R.attr.borderlessButtonStyle).apply {
+            setImageResource(R.drawable.ic_search)
+            setColorFilter(ink)
+            contentDescription=L("查找")
+            setOnClickListener {
+                if(ready) {
+                    web.requestFocus()
+                    js("notes.command('find')")
+                }
+            }
+        },LinearLayout.LayoutParams(dp(48),dp(48)))
+        header.addView(Button(owner,null,android.R.attr.borderlessButtonStyle).apply {
+            text="⋯";textSize=22f;setTextColor(ink);setPadding(0,0,0,0)
+            contentDescription=L("更多操作")
+            setOnClickListener { anchor ->
+                PopupMenu(owner,anchor).apply {
+                    val toggle=if(mode=="read") previousEditMode else "read"
+                    menu.add(modes.getValue(toggle)).setOnMenuItemClickListener { selectMode(toggle);true }
+                    if(mode!="read") menu.add(L("保存")).setOnMenuItemClickListener {
+                        if(ready) js("notes.command('save')")
+                        true
+                    }
+                }.show()
+            }
+        },LinearLayout.LayoutParams(dp(48),dp(48)))
+        summary.apply {
+            textSize=12f
+            setTextColor(if(light) 0xff606372.toInt() else 0xffa4afbf.toInt())
+            setPadding(dp(16),dp(4),dp(16),dp(5))
+            maxLines=1
+            ellipsize=android.text.TextUtils.TruncateAt.END
+        }
+        showStatus()
+        root.setOnApplyWindowInsetsListener { _,insets ->
+            @Suppress("DEPRECATION")
+            val visible=if(Build.VERSION.SDK_INT>=30) insets.isVisible(WindowInsets.Type.ime())
+                else insets.systemWindowInsetBottom>dp(100)
+            if(visible!=keyboardVisible) {
+                keyboardVisible=visible
+                updateKeyboardState()
+                updateChrome()
+            }
+            insets
+        }
         web.settings.apply { allowFileAccess=false;allowContentAccess=false;cacheMode=WebSettings.LOAD_NO_CACHE;javaScriptEnabled=true }
         web.addJavascriptInterface(Bridge(),"PocketAndroid")
         web.webViewClient=client
         root.addView(header);root.addView(web,LinearLayout.LayoutParams(-1,0,1f))
-        if(Build.VERSION.SDK_INT>=30) {
-            dialog.window?.setDecorFitsSystemWindows(false)
-            root.setOnApplyWindowInsetsListener { view,insets ->
-                val bars=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                view.setPadding(bars.left,bars.top,bars.right,bars.bottom)
-                insets
-            }
-        }
-        dialog.setContentView(root)
-        dialog.setCancelable(false)
-        dialog.setOnKeyListener { _,code,event ->
-            if(code==KeyEvent.KEYCODE_BACK) { if(event.action==KeyEvent.ACTION_UP) back();true } else false
-        }
-        dialog.setOnDismissListener { dispose();closed(changed) }
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        dialog.show()
-        dialog.window?.setLayout(-1,-1)
-        root.requestApplyInsets()
-        if(Build.VERSION.SDK_INT>=33) dialog.onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
+        root.addView(summary,LinearLayout.LayoutParams(-1,-2))
         web.loadUrl(origin+"index.html")
+        return root
     }
     fun dispose() {
         if(disposed) return
         disposed=true;handler.removeCallbacksAndMessages(null);worker.shutdownNow()
+        (web.parent as? ViewGroup)?.removeView(web)
         web.removeJavascriptInterface("PocketAndroid");web.destroy()
     }
 }

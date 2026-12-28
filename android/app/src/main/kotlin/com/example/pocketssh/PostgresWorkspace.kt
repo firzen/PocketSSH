@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
 internal const val POSTGRES_ACCOUNT = "postgres-profiles.v1"
 
 internal class PostgresWorkspace(
-    private val activity: Activity,
+    private val activity: MainActivity,
     private val vault: Vault,
     private val core: (JSONObject) -> JSONObject,
     private val hosts: () -> JSONArray,
@@ -202,81 +202,98 @@ internal class PostgresWorkspace(
     }
 
     fun edit(existing: JSONObject?, initialGroup:String = "") {
-        val body = form()
-        fun field(title: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(activity).apply {
-            id = View.generateViewId()
-            body.addView(TextView(activity).also { label ->
-                label.text = title
-                label.labelFor = id
-                label.textSize = 13f
-                label.setPadding(dp(4), dp(8), 0, 0)
+        val dialog = android.app.Dialog(activity, theme())
+        dialog.setCanceledOnTouchOutside(false)
+        val body = form().apply {
+            isFocusableInTouchMode = true
+            setPadding(dp(16), 0, dp(16), dp(16))
+        }
+        fun section(title: String): LinearLayout {
+            body.addView(activity.label(title, 14f, activity.secondary).apply {
+                setPadding(dp(4), dp(8), dp(4), dp(8))
             })
-            inputType = type
-            setText(value)
-            body.addView(this)
+            return form().apply {
+                background = activity.surface(activity.panel, 12)
+                body.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+            }
         }
-        val name = field(L("连接名称"), existing?.optString("name").orEmpty())
-        val group = field(L("分组"), existing?.optString("group") ?: initialGroup)
-        val address = field(L("主机地址"), existing?.optString("host").orEmpty())
-        val user = field(L("用户名"), existing?.optString("user").orEmpty())
-        val db = field(L("数据库名"), existing?.optString("database").orEmpty())
-        val password = field(L("密码"), existing?.takeUnless { it.isNull("password") }?.optString("password").orEmpty(),
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val connectionInfo = section(L("连接信息"))
+        val name = activity.syncField(connectionInfo, L("连接名称"), existing?.optString("name").orEmpty())
+        val group = activity.syncField(connectionInfo, L("分组"), existing?.optString("group") ?: initialGroup)
+        val address = activity.syncField(connectionInfo, L("主机地址"), existing?.optString("host").orEmpty())
+        val db = activity.syncField(connectionInfo, L("数据库名"), existing?.optString("database").orEmpty())
+        val auth = section(L("身份认证"))
+        val user = activity.syncField(auth, L("用户名"), existing?.optString("user").orEmpty())
+        val savedPassword = existing?.takeUnless { it.isNull("password") }?.optString("password").orEmpty()
+        val password = activity.syncField(auth, L("密码"), savedPassword, true)
         password.isSaveEnabled = false
-        fun check(title: String, initial: Boolean) = CheckBox(activity).apply {
+        fun check(parent: LinearLayout, title: String, initial: Boolean) = CheckBox(activity).apply {
             text = title
+            textSize = 14f
+            minHeight = dp(48)
             isChecked = initial
-            body.addView(this)
+            parent.addView(this, LinearLayout.LayoutParams(-1, -2))
         }
-        check(L("显示密码"), false).setOnCheckedChangeListener { _, visible ->
+        check(auth, L("显示密码"), false).setOnCheckedChangeListener { _, visible ->
             password.transformationMethod = if (visible) null else PasswordTransformationMethod.getInstance()
             password.setSelection(password.length())
         }
-        val remember = check(L("加密保存数据库密码"), existing == null || !existing.isNull("password"))
-        val writable = check(L("以读写模式连接"), false)
-        val advanced = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
-            isAllCaps = false
-            gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-        }
-        body.addView(advanced)
-        val advancedStart = body.childCount
-        val port = field(L("端口"), existing?.optInt("port", 5432)?.toString() ?: "5432", InputType.TYPE_CLASS_NUMBER)
-        val tls = check(L("验证证书和主机名"), existing?.optString("tls") != "disable")
-        val ca = field("CA PEM", existing?.takeUnless { it.isNull("ca") }?.optString("ca").orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
-        val caLabel = body.getChildAt(body.childCount - 2)
+        val remember = check(auth, L("加密保存数据库密码"), existing == null || !existing.isNull("password"))
+        val writable = check(auth, L("以读写模式连接"), false)
+        val advanced = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val expandAdvanced = activity.syncDisclosure(body, L("高级设置"), advanced)
+        val port = activity.syncField(advanced, L("端口"), existing?.optInt("port", 5432)?.toString() ?: "5432")
+        port.inputType = InputType.TYPE_CLASS_NUMBER
+        val tls = check(advanced, L("验证证书和主机名"), existing?.optString("tls") != "disable")
+        val ca = activity.syncField(advanced, "CA PEM", existing?.takeUnless { it.isNull("ca") }?.optString("ca").orEmpty())
+        ca.isSingleLine = false
+        ca.maxLines = 5
+        val caGroup = ca.parent as View
+        caGroup.visibility = if (tls.isChecked) View.VISIBLE else View.GONE
+        tls.setOnCheckedChangeListener { _, enabled -> caGroup.visibility = if (enabled) View.VISIBLE else View.GONE }
         val sshHosts = hosts().let { list -> (0 until list.length()).map { list.getJSONObject(it) } }
             .filter { it.optString("id").isNotBlank() && it.has("credential") }
         val ids = listOf("") + sshHosts.map { it.getString("id") }
         val savedTunnel = existing?.takeUnless { it.isNull("sshHostID") }?.optString("sshHostID").orEmpty()
         val missingTunnel = savedTunnel.isNotBlank() && ids.none { it.equals(savedTunnel, true) }
         val choices = ids + if (missingTunnel) listOf(savedTunnel) else emptyList()
-        body.addView(text(L("SSH 隧道")))
+        advanced.addView(activity.label(L("SSH 隧道"), 13f))
         val tunnel = Spinner(activity).apply {
             val labels = listOf(L("直接连接")) + sshHosts.map { it.optString("name", it.optString("address")) } +
                 if (missingTunnel) listOf(L("请先在 SSH 会话中验证此主机的指纹，并保存 SSH 凭据")) else emptyList()
             adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, labels)
             setSelection(choices.indexOfFirst { it.equals(savedTunnel, true) }.coerceAtLeast(0))
-            body.addView(this)
+            minimumHeight = dp(48)
+            advanced.addView(this)
         }
-        val advancedEnd = body.childCount
-        fun expandAdvanced(expanded: Boolean) {
-            advanced.isSelected = expanded
-            advanced.text = L("高级设置") + if (expanded) "  ▴" else "  ▾"
-            for (index in advancedStart until advancedEnd) {
-                val child = body.getChildAt(index)
-                val visible = expanded && (tls.isChecked || (child !== ca && child !== caLabel))
-                child.visibility = if (visible) View.VISIBLE else View.GONE
-            }
-        }
-        advanced.setOnClickListener { expandAdvanced(!advanced.isSelected) }
-        tls.setOnCheckedChangeListener { _, _ -> expandAdvanced(true) }
         expandAdvanced(!tls.isChecked || missingTunnel || savedTunnel.isNotBlank() ||
             ca.text.isNotBlank() || port.text.toString() != "5432")
-        val status = text()
-        body.addView(status)
+        val status = activity.syncProgress().apply {
+            maxLines = 3
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val actions = LinearLayout(activity)
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(activity.panel)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            addView(status)
+            addView(actions)
+        }
+        var busy = false
+        fun setBusy(value: Boolean) {
+            busy = value
+            dialog.setCancelable(!value)
+            activity.setFormEnabled(body, !value)
+            activity.setFormEnabled(actions, !value)
+        }
         fun values(): JSONObject {
             val number = port.text.toString().toIntOrNull()
-            require(number != null && number in 1..65535) { L("端口必须为 1–65535") }
+            require(number != null && number in 1..65535) {
+                expandAdvanced(true)
+                port.requestFocus()
+                L("端口必须为 1–65535")
+            }
             require(listOf(address, user, db).all { it.text.isNotBlank() }) { L("请输入主机、用户名和数据库名") }
             return JSONObject().put("id", existing?.getString("id") ?: UUID.randomUUID().toString().uppercase(java.util.Locale.ROOT))
                 .put("name", name.text.toString().trim().ifBlank { address.text.toString().trim() })
@@ -288,9 +305,6 @@ internal class PostgresWorkspace(
                     choices[tunnel.selectedItemPosition].takeIf(String::isNotBlank)?.let { put("sshHostID", it) }
                 }
         }
-        val dialog = AlertDialog.Builder(activity).setTitle("PostgreSQL").setView(scroll(body))
-            .setNegativeButton(L("取消"), null).setPositiveButton(L("连接"), null)
-            .setNeutralButton(L("保存"), null).create()
         fun operation(test: Boolean) {
             try {
                 val profile = values()
@@ -299,20 +313,19 @@ internal class PostgresWorkspace(
                 val persisted = JSONObject(profile.toString()).apply { if (!remember.isChecked) remove("password") }
                 val saveAvailable = canSave()
                 if (!test && shouldSave) check(saveAvailable) { L("安全存储不可用或同步正在进行") }
-                dialog.setCancelable(false)
-                body.apply { for (index in 0 until childCount) getChildAt(index).isEnabled = false }
-                for (id in listOf(-1, -2, -3)) dialog.getButton(id).isEnabled = false
+                setBusy(true)
                 status.text = L("正在执行")
                 openRequest(request, test) { result ->
-                    for (id in listOf(-1, -2, -3)) dialog.getButton(id).isEnabled = true
-                    body.apply { for (index in 0 until childCount) getChildAt(index).isEnabled = true }
-                    dialog.setCancelable(true)
+                    setBusy(false)
                     result.onSuccess { reply ->
                         val handle = reply.getLong("id")
                         if (closed || test || !dialog.isShowing) closeHandle(handle)
                         if (!closed && dialog.isShowing) {
                             if (test) {
-                                if (reply.optBoolean("fallback")) tls.isChecked = false
+                                if (reply.optBoolean("fallback")) {
+                                    expandAdvanced(true)
+                                    tls.isChecked = false
+                                }
                                 status.text = L(if (reply.optBoolean("fallback")) "服务器不支持 TLS，关闭 TLS 后测试成功" else "数据库连接成功")
                             } else try {
                                 if (shouldSave) save(persisted)
@@ -327,21 +340,25 @@ internal class PostgresWorkspace(
                 }
             } catch (error: Exception) { status.text = errorMessage(error) }
         }
-        body.addView(Button(activity).apply { text = L("测试连接"); setOnClickListener { operation(true) } })
-        if (existing != null) body.addView(Button(activity).apply {
-            text = L("删除")
-            setOnClickListener {
+        if (existing != null) {
+            body.addView(activity.button(L("删除")) {
                 AlertDialog.Builder(activity).setMessage(L("删除连接「{0}」？", existing.optString("name")))
                     .setNegativeButton(L("取消"), null).setPositiveButton(L("删除")) { _, _ ->
                         try { save(existing, remove = true); dialog.dismiss() }
                         catch (error: Exception) { status.text = errorMessage(error) }
                     }.show()
-            }
-        })
-        dialog.setOnDismissListener { password.text.clear() }
-        dialog.show()
-        dialog.getButton(-1).setOnClickListener { operation(false) }
-        dialog.getButton(-3).setOnClickListener {
+            })
+        }
+        fun action(title: String, weight: Float, click: () -> Unit): Button {
+            val button = activity.button(title, click)
+            button.setPadding(dp(3), 0, dp(3), 0)
+            actions.addView(button, LinearLayout.LayoutParams(0, dp(48), weight).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
+            return button
+        }
+        action(L("测试连接"), 1.4f) { operation(true) }
+        action(L("保存"), 1f) {
             try {
                 val profile = values()
                 if (!remember.isChecked) profile.remove("password")
@@ -349,27 +366,24 @@ internal class PostgresWorkspace(
                 dialog.dismiss()
             } catch (error: Exception) { status.text = errorMessage(error) }
         }
+        action(L("连接"), 1.1f) { operation(false) }.apply {
+            background = activity.surface(activity.mint, 10)
+            setTextColor(if (theme() == R.style.PocketSSHLightTheme) android.graphics.Color.WHITE else activity.chromeBackground)
+        }
+        dialog.setOnDismissListener { password.text.clear() }
+        body.requestFocus()
+        activity.showFormPage(dialog, "PostgreSQL", scroll(body), footer) {
+            if (!busy) dialog.dismiss()
+        }
     }
 
     private fun workspace(handle: Long, profile: JSONObject, writable: Boolean) {
         sessions.add(handle)
         val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         lateinit var requestClose: () -> Unit
-        val dialog = object : android.app.Dialog(activity, theme()) {
-            override fun cancel() = requestClose()
-        }
-        dialog.setCanceledOnTouchOutside(false)
-        dialog.setContentView(body)
-        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        body.setOnApplyWindowInsetsListener { view, insets ->
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime())
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            }
-            insets
-        }
+        var isOpen = true
         val light = theme() == R.style.PocketSSHLightTheme
-        val accent = if (light) 0xff106c50.toInt() else 0xff78dbb8.toInt()
+        val accent = activity.mint
         val surface = if (light) 0xfff3f6f7.toInt() else 0xff19232b.toInt()
         val canvasColor = if (light) 0xffffffff.toInt() else 0xff11191f.toInt()
         val muted = if (light) 0xff596e7b.toInt() else 0xff92a6b3.toInt()
@@ -495,15 +509,24 @@ internal class PostgresWorkspace(
         var resultNotice = ""
         val resultView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         var busy = false
+        fun closeTab() {
+            if (!isOpen) return
+            isOpen = false
+            editor.text.clear()
+            editor.removeCallbacks(paintSQL)
+            activity.removePage(body)
+            sessions.remove(handle)
+            closeHandle(handle)
+        }
         requestClose = {
             val warnings = mutableListOf<String>()
             if (busy) warnings.add(L("正在执行的 SQL 会请求取消，已生效的更改不会撤销。"))
             if (editor.text.isNotBlank()) warnings.add(L("关闭后无法恢复编辑器内容。"))
-            if (warnings.isEmpty()) dialog.dismiss()
+            if (warnings.isEmpty()) closeTab()
             else AlertDialog.Builder(activity).setTitle(L("关闭会话？"))
                 .setMessage(warnings.joinToString("\n"))
                 .setNegativeButton(L("取消"), null)
-                .setPositiveButton(L("放弃并关闭")) { _, _ -> dialog.dismiss() }.show()
+                .setPositiveButton(L("放弃并关闭")) { _, _ -> closeTab() }.show()
         }
         var rows = JSONArray()
         var columns = JSONArray()
@@ -607,7 +630,7 @@ internal class PostgresWorkspace(
                                     refreshControls()
                                     run({ core(detail) }) { reply ->
                                         busy = false
-                                        if (dialog.isShowing) {
+                                        if (isOpen && !closed) {
                                             reply.onSuccess {
                                                 val full = if (it.isNull("value")) "NULL" else it.optString("value")
                                                 showValue(if (it.optBoolean("limited")) full + "\n\n" + L("长文本详情已达到显示上限") else full)
@@ -684,7 +707,7 @@ internal class PostgresWorkspace(
             val start = android.os.SystemClock.elapsedRealtime()
             run({ core(request) }) { reply ->
                 busy = false
-                if (dialog.isShowing) {
+                if (isOpen && !closed) {
                     if (keepResults) status.text = previousStatus
                     reply.mapCatching(completed).onSuccess {
                         if (!keepResults) elapsed = "${android.os.SystemClock.elapsedRealtime() - start} ms"
@@ -735,7 +758,7 @@ internal class PostgresWorkspace(
             control.execute {
                 runCatching { core(op("pg_cancel", handle)) }.onFailure { error ->
                     activity.runOnUiThread {
-                        if (dialog.isShowing && busy && operationId == current)
+                        if (isOpen && !closed && busy && operationId == current)
                             status.text = L("取消失败") + " · " + errorMessage(error)
                     }
                 }
@@ -766,7 +789,7 @@ internal class PostgresWorkspace(
                 AlertDialog.Builder(activity).setTitle(L("确认执行 SQL？"))
                     .setMessage(listOf(heading.text,scope,L("此操作可能更改数据，执行后无法保证撤销。")).joinToString("\n"))
                     .setNegativeButton(L("取消"),null)
-                    .setPositiveButton(L("确认执行")) { _, _ -> if (dialog.isShowing && !busy) executeQuery() }.show()
+                    .setPositiveButton(L("确认执行")) { _, _ -> if (isOpen && !closed && !busy) executeQuery() }.show()
             }
         }
         val execute = Button(activity).apply { setOnClickListener { if (busy) stop() else runSql(false) } }
@@ -1095,16 +1118,9 @@ internal class PostgresWorkspace(
             previous.isEnabled = !busy && (if (previewAvailable) offset >= 20 else sqlPage > 0)
             next.isEnabled = !busy && nextPage && lastData != null
         }
-        dialog.setOnDismissListener {
-            editor.text.clear()
-            editor.removeCallbacks(paintSQL)
-            sessions.remove(handle)
-            closeHandle(handle)
-        }
         body.isFocusableInTouchMode = true
-        body.requestFocus()
         refreshControls()
-        dialog.show()
+        activity.openDatabasePage(profile, body, requestClose)
         objects()
     }
 

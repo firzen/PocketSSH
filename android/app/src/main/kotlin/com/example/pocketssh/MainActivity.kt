@@ -43,28 +43,26 @@ class MainActivity : Activity() {
     private var trusted = JSONObject()
     private lateinit var root:LinearLayout
     private lateinit var content:LinearLayout
-    private lateinit var toolbar:LinearLayout
     private lateinit var tabsRow:LinearLayout
-    private var displayedSession:Session? = null
     private lateinit var hostPane:LinearLayout
-    private lateinit var footer:TextView
     private lateinit var hostNavigation:LinearLayout
     private lateinit var sessionNavigation:LinearLayout
     private val collapsedGroups = mutableSetOf<String>()
     private var hostQuery = ""
-    private val wide get() = resources.configuration.screenWidthDp >= 720
+    private val wide get() = resources.configuration.screenWidthDp >= 600
+    private var layoutWide=false
     private val preferences by lazy { getSharedPreferences("appearance",MODE_PRIVATE) }
     private val light get() = preferences.getString("appearance","dark") == "light"
     private val primary get() = if(light) Color.rgb(32,35,38) else Color.rgb(230,230,230)
     private val interfaceScale get() = preferences.getFloat("interfaceScale",1f)
-    private val chromeBackground get() = if(light) Color.rgb(243,243,247) else Color.rgb(18,25,32)
+    internal val chromeBackground get() = if(light) Color.rgb(243,243,247) else Color.rgb(18,25,32)
     private val sidebar get() = if(light) Color.rgb(248,248,251) else Color.rgb(28,37,46)
-    private val panel get() = if(light) Color.WHITE else Color.rgb(34,46,54)
-    private val mint get() = if(light) Color.rgb(77,125,45) else Color.rgb(120,217,184)
-    private val secondary get() = if(light) Color.rgb(104,107,124) else Color.rgb(138,150,166)
+    internal val panel get() = if(light) Color.WHITE else Color.rgb(34,46,54)
+    internal val mint get() = if(light) Color.rgb(77,125,45) else Color.rgb(120,217,184)
+    internal val secondary get() = if(light) Color.rgb(104,107,124) else Color.rgb(138,150,166)
     private fun dp(value:Int) = (value * resources.displayMetrics.density).toInt()
-    private fun surface(color:Int,radius:Int=8) = GradientDrawable().apply { setColor(color);cornerRadius=dp(radius).toFloat();setStroke(dp(1),if(light) Color.rgb(228,229,234) else 0x19FFFFFF) }
-    private fun label(value:String,size:Float=14f,color:Int=primary) = TextView(this).apply { text=value;setTag(R.id.preference_base_size,size);textSize=size*interfaceScale;setTextColor(color);setPadding(dp(12),dp(10),dp(12),dp(10)) }
+    internal fun surface(color:Int,radius:Int=8) = GradientDrawable().apply { setColor(color);cornerRadius=dp(radius).toFloat();setStroke(dp(1),if(light) Color.rgb(228,229,234) else 0x19FFFFFF) }
+    internal fun label(value:String,size:Float=14f,color:Int=primary) = TextView(this).apply { text=value;setTag(R.id.preference_base_size,size);textSize=size*interfaceScale;setTextColor(color);setPadding(dp(12),dp(10),dp(12),dp(10)) }
     private fun line(parent:LinearLayout) { parent.addView(View(this).apply { setBackgroundColor(if(light) Color.rgb(228,229,234) else 0x19FFFFFF) },LinearLayout.LayoutParams(-1,dp(1))) }
 
     private lateinit var status:TextView
@@ -91,7 +89,6 @@ class MainActivity : Activity() {
     private var exitReady = false
     private var pollRunning = false
     private var selected:Session? = null
-    private var lastSession:Session? = null
     private var keyImportTarget:EditText? = null
     private val sessions = mutableListOf<Session>()
     private data class Session(val host:JSONObject,val handle:Long,var revision:Long=0,var frame:JSONObject=JSONObject(),var trustShown:Boolean=false,var closed:Boolean=false,var fontSizeSp:Float?=null)
@@ -130,15 +127,13 @@ class MainActivity : Activity() {
         zmodem = ZmodemTransfers(this,{core(it)},{notice(it)})
         appLock = runCatching { AppLock(vault) }.getOrNull()
         locked = appLock?.enabled != false
-        updateCapturePolicy()
+        updateRecentsPrivacy()
         if (!locked) startWorkspace()
     }
 
-    private fun updateCapturePolicy() {
+    private fun updateRecentsPrivacy() {
         val protect = appLock?.enabled != false
         if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!protect)
-        if (protect) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     private fun startWorkspace() {
@@ -151,23 +146,48 @@ class MainActivity : Activity() {
     }
     private fun buildWorkspace() {
         setTheme(if(light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme)
-        val active=selected
+        val resumeTab=::hostPane.isInitialized && hostPane.visibility!=View.VISIBLE
         window.statusBarColor=chromeBackground;window.navigationBarColor=chromeBackground
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL;setBackgroundColor(chromeBackground) }
-        toolbar = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;addView(pageHeading(L("会话"))) }
-        root.addView(toolbar)
+        layoutWide=wide
         val workspace=LinearLayout(this)
         hostPane=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setBackgroundColor(chromeBackground) }
-        workspace.addView(hostPane,LinearLayout.LayoutParams(if(wide) dp(280) else -1,-1))
+        workspace.addView(hostPane,LinearLayout.LayoutParams(if(wide) dp(248) else -1,-1))
         val sessionPane=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         tabsRow=LinearLayout(this)
-        sessionPane.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false;setBackgroundColor(sidebar);addView(tabsRow) })
+        val tabBar=LinearLayout(this).apply { setBackgroundColor(sidebar) }
+        tabBar.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled=false
+            addView(tabsRow)
+        },LinearLayout.LayoutParams(0,dp(48),1f))
+        tabBar.addView(label("×",21f,secondary).apply {
+            gravity=android.view.Gravity.CENTER
+            setPadding(0,0,0,0)
+            contentDescription=L("关闭当前标签")
+            isFocusable=true
+            setOnClickListener {
+                val page=pages.current ?: return@setOnClickListener
+                page.ssh?.let(::closeSession) ?: page.close?.invoke()
+            }
+        },LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginStart=dp(6) })
+        sessionPane.addView(tabBar)
         content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         sessionPane.addView(content,LinearLayout.LayoutParams(-1,0,1f))
         workspace.addView(sessionPane,LinearLayout.LayoutParams(0,-1,1f))
         root.addView(workspace,LinearLayout.LayoutParams(-1,0,1f))
-        line(root)
-        val navigation=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER;setPadding(dp(20),dp(8),dp(20),dp(8));setBackgroundColor(sidebar) }
+        val navigation=LinearLayout(this).apply {
+            gravity=android.view.Gravity.CENTER
+            // Keep the edge attached to the bar when the IME or split layout hides it.
+            val divider=android.graphics.drawable.ColorDrawable(if(light) Color.rgb(220,221,228) else Color.rgb(61,74,83))
+            background=android.graphics.drawable.LayerDrawable(arrayOf(
+                android.graphics.drawable.ColorDrawable(panel),divider
+            )).apply {
+                setLayerHeight(1,dp(1))
+                setLayerGravity(1,android.view.Gravity.TOP or android.view.Gravity.FILL_HORIZONTAL)
+            }
+            setPadding(0,dp(3),0,dp(2))
+            visibility=if(wide) View.GONE else View.VISIBLE
+        }
         fun item(title:String,icon:Int,action:()->Unit):LinearLayout {
             return LinearLayout(this).apply {
                 orientation=LinearLayout.VERTICAL;gravity=android.view.Gravity.CENTER;minimumHeight=dp(60)
@@ -177,23 +197,22 @@ class MainActivity : Activity() {
             }
         }
         hostNavigation=item(L("工作区"),R.drawable.ic_hosts) { showHosts() }
-        sessionNavigation=item(L("会话"),R.drawable.ic_terminal) { (lastSession?.takeIf { it in sessions } ?: sessions.lastOrNull())?.let { showSession(it) } ?: showEmptySession() }
-        navigation.addView(hostNavigation,LinearLayout.LayoutParams(0,dp(60),1f).apply {rightMargin=dp(16)})
-        navigation.addView(sessionNavigation,LinearLayout.LayoutParams(0,dp(60),1f).apply {leftMargin=dp(16)})
-        footer=label("",11f,secondary).apply { visibility=View.GONE }
-        navigation.addView(footer);root.addView(navigation)
+        sessionNavigation=item(L("已打开"),R.drawable.ic_terminal) { resumePage() }
+        navigation.addView(hostNavigation,LinearLayout.LayoutParams(0,dp(60),1f))
+        navigation.addView(sessionNavigation,LinearLayout.LayoutParams(0,dp(60),1f))
+        root.addView(navigation)
         root.setOnApplyWindowInsetsListener { view,insets ->
             if(android.os.Build.VERSION.SDK_INT>=30) {
-                navigation.visibility=if(!wide && insets.isVisible(android.view.WindowInsets.Type.ime())) View.GONE else View.VISIBLE
+                navigation.visibility=if(wide || insets.isVisible(android.view.WindowInsets.Type.ime())) View.GONE else View.VISIBLE
                 val bars=insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime())
                 view.setPadding(bars.left,bars.top,bars.right,bars.bottom)
             } else { @Suppress("DEPRECATION") view.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,insets.systemWindowInsetRight,insets.systemWindowInsetBottom) }
             insets
         }
-        setContentView(root);applyAppearance();root.requestApplyInsets();if(active!=null) showSession(active) else showHosts()
+        setContentView(root);applyAppearance();root.requestApplyInsets();if(resumeTab) resumePage() else showHosts()
     }
     private fun notice(text:String) { if(!destroyed) Toast.makeText(this,Localization.message(text),Toast.LENGTH_LONG).show() }
-    private fun button(label:String,action:()->Unit) = Button(this).apply {
+    internal fun button(label:String,action:()->Unit) = Button(this).apply {
         text=label;setTag(R.id.preference_base_size,12f);textSize=12f*interfaceScale;isAllCaps=false;setTextColor(mint);minWidth=0;minimumWidth=0;stateListAnimator=null;elevation=0f
         background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf((mint and 0x00FFFFFF) or 0x33000000),surface(panel),null);setPadding(dp(12),dp(6),dp(12),dp(6))
         layoutParams=LinearLayout.LayoutParams(-2,dp(48)).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
@@ -203,7 +222,7 @@ class MainActivity : Activity() {
         setCompoundDrawablesRelativeWithIntrinsicBounds(icon,0,0,0);compoundDrawablePadding=dp(6)
         compoundDrawablesRelative.filterNotNull().forEach { it.mutate().setTint(mint) }
     }
-    private fun setFormEnabled(view:View,enabled:Boolean) {
+    internal fun setFormEnabled(view:View,enabled:Boolean) {
         view.isEnabled=enabled
         if(view is ViewGroup) for(i in 0 until view.childCount) setFormEnabled(view.getChildAt(i),enabled)
     }
@@ -227,22 +246,31 @@ class MainActivity : Activity() {
         return layout to ScrollView(this).apply { addView(layout) }
     }
     private fun saveHosts(next:JSONArray,fromSync:Boolean=false) { check(!syncBusy || fromSync) { L("同步进行中，请稍后保存主机") };check(vaultReady) { L("安全存储尚未成功读取，禁止覆盖已有资料") };vault.write("hosts.v1",next.toString());hosts=next }
+    private fun leavePage() {
+        pages.current?.editor?.save()
+        if(pendingSync) changed()
+        root.findFocus()?.clearFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(root.windowToken,0)
+    }
     private fun showHosts() {
-        toolbar.visibility=if(wide) View.VISIBLE else View.GONE
-        hostPane.visibility=View.VISIBLE;renderHosts()
-        if(wide) {
-            val current=selected ?: lastSession?.takeIf { it in sessions } ?: sessions.lastOrNull()
-            if(current!=null) showSession(current) else showEmptySession()
-        } else {
-            if(::terminal.isInitialized) terminal.clearFocus()
-            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
-            selected=null;rebuildTabs();(content.parent as View).visibility=View.GONE
+        hostPane.visibility=View.VISIBLE
+        renderHosts()
+        if(wide) resumePage() else {
+            leavePage()
+            selected=null
+            (content.parent as View).visibility=View.GONE
+            updateNavigation()
         }
     }
     private lateinit var workspaceSearch:EditText
     private lateinit var syncer:WorkspaceSync
     private lateinit var images:NoteImages
-    private var noteEditor:NoteEditor?=null
+    private class Page(val id:String, var title:String, val icon:Int, val view:View?=null,
+                       val editor:NoteEditor?=null, var ssh:Session?=null, val close:(()->Unit)?=null)
+    private val pages=WorkspaceTabs<Page>()
+    private val editors get()=pages.items.mapNotNull { it.editor }
+    private var imageRecipient:NoteEditor?=null
     private var notes=JSONArray()
     private var groups=setOf<String>()
     private var syncLabel:TextView?=null
@@ -250,7 +278,9 @@ class MainActivity : Activity() {
         set(value) { field=value;syncLabel?.text=value }
     private var pendingSync=false
     private val deferredSync=Runnable {
-        if(noteEditor==null && settingsWindow==null && !syncBusy) automaticSync(false)
+        if(pages.current?.editor!=null) return@Runnable
+        if(editors.any { !it.canSync }) return@Runnable
+        if(settingsWindow==null && !syncBusy) automaticSync(false)
         else if(pendingSync && !destroyed) changed()
     }
     private fun changed() {
@@ -262,8 +292,22 @@ class MainActivity : Activity() {
         val records=JSONArray(vault.read(NOTES) ?: "[]")
         val folders=JSONArray(vault.read(GROUPS) ?: "[]").strings()
         val keys=imageKeys(records)
+        val previous=notes.records().associateBy { it.getString("id") }
         notes=records
         groups=folders
+        // A cloud merge can replace a document while its tab is in the background.
+        for(page in pages.items.toList()) {
+            val editor=page.editor ?: continue
+            val record=records.records().firstOrNull { it.getString("id")==page.id }
+            if(record==null || record.getString("text")!=previous[page.id]?.getString("text")) {
+                removePage(requireNotNull(page.view))
+                editor.dispose()
+            } else {
+                page.title=record.getString("title")
+                editor.rename(page.title)
+            }
+        }
+        if(editors.isNotEmpty()) rebuildTabs()
         images.prune(keys.keys)
     }
     private fun available():Boolean {
@@ -273,27 +317,46 @@ class MainActivity : Activity() {
     }
     private fun storeNote(note:JSONObject,remove:Boolean=false) {
         check(vaultReady && !syncBusy)
+        val open=pages.items.firstOrNull { it.editor?.id==note.getString("id") }
+        if(remove && open!=null) { notice(L("请先关闭这条便签")); return }
         val next=JSONArray(notes.records().filter { it.getString("id")!=note.getString("id") })
         if(!remove) next.put(note)
         val keys=imageKeys(next)
-        val removed=imageKeys(notes).keys - keys.keys
         vault.write(NOTES,next.toString())
         notes=next
-        removed.forEach(images::remove)
-        if(noteEditor==null) { images.prune(keys.keys);renderHosts();changed() }
+        if(open!=null && open.title!=note.getString("title")) {
+            open.title=note.getString("title")
+            open.editor?.rename(open.title)
+            rebuildTabs()
+        }
+        if(editors.isEmpty()) images.prune(keys.keys)
+        refreshWorkspaceRows()
+        changed()
+    }
+    private fun storeEditedNote(note:JSONObject) {
+        val latest=notes.records().first { it.getString("id")==note.getString("id") }
+        note.put("group",latest.folder()).put("title",latest.getString("title"))
+        storeNote(note)
     }
     private fun openNote(note:JSONObject) {
+        val id=note.getString("id")
+        pages.items.firstOrNull { it.editor?.id==id }?.let { showPage(it); return }
         if(!available()) return
-        noteEditor=NoteEditor(this,JSONObject(note.toString()),images,imageKeys(notes),light,::storeEditedNote) {
-            noteEditor=null
-            images.prune(imageKeys(notes).keys)
-            if(it) {
-                refreshWorkspaceRows()
-                changed()
+        lateinit var editor:NoteEditor
+        lateinit var view:View
+        editor=NoteEditor(this,JSONObject(note.toString()),images,imageKeys(notes),light,::storeEditedNote,
+            { imageRecipient=it }) {
+            removePage(view)
+            editor.dispose()
+            if(imageRecipient===editor) imageRecipient=null
+            if(editors.isEmpty()) {
+                images.prune(imageKeys(notes).keys)
+                if(pendingSync) changed()
             }
-        }.also { it.show() }
+        }
+        view=editor.createPage()
+        showPage(Page(id,note.getString("title"),R.drawable.ic_note,view,editor,close=editor::finish))
     }
-    private fun storeEditedNote(note:JSONObject) = storeNote(note)
     private fun noteDetails(group:String,existing:JSONObject?=null) {
         if(!available()) return
         val form=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),0) }
@@ -364,12 +427,6 @@ class MainActivity : Activity() {
         }
         return super.dispatchKeyEvent(event)
     }
-    private fun pageHeading(title:String) = LinearLayout(this).apply {
-        gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(20),dp(12),dp(20),dp(16))
-        addView(label(title,28f).apply {setTypeface(null,Typeface.BOLD);setPadding(0,0,0,0)},LinearLayout.LayoutParams(0,dp(48),1f))
-        addView(roundIcon(L("设置"),R.drawable.ic_settings) {settingsDialog()},LinearLayout.LayoutParams(dp(48),dp(48)).apply {rightMargin=dp(10)})
-        addView(roundIcon(L("新建连接"),R.drawable.ic_add,true) {newConnection()},LinearLayout.LayoutParams(dp(48),dp(48)))
-    }
     // A note save and the subsequent sync both change the rows. Keep the same
     // ScrollView, search field and folded search groups across those updates.
     private lateinit var refreshWorkspaceRows:()->Unit
@@ -398,7 +455,15 @@ class MainActivity : Activity() {
                 menu.add(L("全部展开")).setOnMenuItemClickListener { collapsedGroups.clear();renderHosts();true }
                 menu.add(L("全部折叠")).setOnMenuItemClickListener { collapsedGroups.addAll(folders);renderHosts();true }
                 if (!wide) {
-                    menu.add(syncCaption.ifEmpty { L("同步") }).setOnMenuItemClickListener { syncDialog(); true }
+                    val syncTitle = android.text.SpannableStringBuilder(L("同步"))
+                    if (syncCaption.isNotBlank()) {
+                        syncTitle.append("    ")
+                        val start = syncTitle.length
+                        syncTitle.append(syncCaption)
+                        syncTitle.setSpan(android.text.style.RelativeSizeSpan(0.82f), start, syncTitle.length, 0)
+                        syncTitle.setSpan(android.text.style.ForegroundColorSpan(secondary), start, syncTitle.length, 0)
+                    }
+                    menu.add(syncTitle).setOnMenuItemClickListener { syncDialog(); true }
                     menu.add(L("设置")).setOnMenuItemClickListener { settingsDialog(); true }
                 }
             }.show()
@@ -462,13 +527,38 @@ class MainActivity : Activity() {
                         -1 -> "PostgreSQL · "+host.optString("database")+" · "+host.optString("host")
                         else -> host.optString("user")+"@"+host.optString("address")+":"+host.optInt("port",22)
                     }
-                    if(!directory) info.addView(lineText(detail,12f,secondary))
+                    if (!directory) {
+                        info.setPadding(0, dp(8), 0, dp(8))
+                        info.addView(lineText(detail, 12f, secondary).apply {
+                            maxLines = 2
+                            setPadding(0, dp(3), 0, 0)
+                            setLineSpacing(dp(2).toFloat(), 1f)
+                        })
+                    }
                     row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+                    if(index<0 && pages.items.any { it.id==host.optString("id") && it.icon==icon })
+                        row.addView(View(this).apply { background=surface(mint,4); contentDescription=L("已打开") },LinearLayout.LayoutParams(dp(8),dp(8)))
                     if(index>=0 && sessions.any { !it.closed && !it.frame.optBoolean("ended") && it.frame.optString("status")=="已连接" && it.host.optString("id")==host.optString("id") })
                         row.addView(View(this).apply {background=surface(mint,4);contentDescription=L("已连接")},LinearLayout.LayoutParams(dp(8),dp(8)))
+                    fun existingPage():Page? {
+                        val id=host.optString("id")
+                        if(id.isBlank()) return null
+                        fun matches(page:Page):Boolean {
+                            if(page.id!=id) return false
+                            return when(index) {
+                                -2 -> page.editor!=null
+                                -1 -> page.icon==R.drawable.ic_database
+                                else -> page.ssh?.let { !it.closed && !it.frame.optBoolean("ended") }==true
+                            }
+                        }
+                        return pages.current?.takeIf(::matches) ?: pages.items.lastOrNull(::matches)
+                    }
                     fun editItem() { when(index) { -2->noteDetails(group,host);-1->postgres.edit(host);else->connectDialog(host,index) } }
                     row.addView(action(if(index == -2) L("编辑便签") else L("编辑连接…"),"⋮") { anchor ->
                         PopupMenu(this,anchor).apply {
+                            if(index>=0 && existingPage()!=null) menu.add(L("新建 SSH 会话")).setOnMenuItemClickListener {
+                                openHost(host,index);true
+                            }
                             menu.add(if(index == -2) L("编辑便签") else L("编辑连接…")).setOnMenuItemClickListener { editItem();true }
                             if(index>=0) menu.add(L("删除")).setOnMenuItemClickListener {
                                 AlertDialog.Builder(this@MainActivity).setTitle(L("删除主机「{0}」？",item.title))
@@ -494,7 +584,15 @@ class MainActivity : Activity() {
                             }
                         }.show()
                     })
-                    row.setOnClickListener { when(index) { -2->openNote(host);-1->postgres.open(host,row);else->openHost(host,index) } }
+                    row.setOnClickListener {
+                        val existing=existingPage()
+                        when {
+                            existing!=null -> showPage(existing)
+                            index == -2 -> openNote(host)
+                            index == -1 -> postgres.open(host,row)
+                            else -> openHost(host,index)
+                        }
+                    }
                     row.setOnLongClickListener { editItem();true }
                     list.addView(row)
                 }
@@ -538,9 +636,8 @@ class MainActivity : Activity() {
         hostPane.addView(bottom)
     }
     private fun showEmptySession() {
-        toolbar.visibility=View.VISIBLE
         selected=null;content.removeAllViews()
-        if(!wide) hostPane.visibility=View.GONE
+        hostPane.visibility=if(wide) View.VISIBLE else View.GONE
         (content.parent as View).visibility=View.VISIBLE
         val empty=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;gravity=android.view.Gravity.CENTER;setPadding(dp(20),dp(24),dp(20),dp(24))
@@ -548,10 +645,9 @@ class MainActivity : Activity() {
         empty.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_terminal);setColorFilter(mint);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         },LinearLayout.LayoutParams(dp(48),dp(48)).apply {bottomMargin=dp(14)})
-        empty.addView(label(L("没有打开的会话"),20f).apply {gravity=android.view.Gravity.CENTER;setTypeface(null,Typeface.BOLD);setPadding(0,dp(8),0,dp(8))})
-        empty.addView(label(L("选择主机连接，或新建连接。"),13f,secondary).apply {gravity=android.view.Gravity.CENTER;setPadding(0,dp(4),0,dp(20))})
-        if(hosts.length()==0) empty.addView(button(L("＋ 新建连接")) { newConnection() })
-        else empty.addView(button(L("选择主机")) { showHosts() })
+        empty.addView(label(L("没有打开的项目"),20f).apply {gravity=android.view.Gravity.CENTER;setTypeface(null,Typeface.BOLD);setPadding(0,dp(8),0,dp(8))})
+        empty.addView(label(L("从工作区打开 SSH、数据库或便签。"),13f,secondary).apply {gravity=android.view.Gravity.CENTER;setPadding(0,dp(4),0,dp(20))})
+        if(!wide) empty.addView(button(L("工作区")) { showHosts() })
         content.addView(ScrollView(this).apply {isFillViewport=true;addView(empty)},LinearLayout.LayoutParams(-1,-1));rebuildTabs()
     }
     private fun openHost(host:JSONObject,index:Int?) {
@@ -571,7 +667,11 @@ class MainActivity : Activity() {
                 disconnect(sessions[position])
                 sessions[position]=session
             } else sessions.add(session)
-            showSession(session)
+            val page=pages.items.firstOrNull { replacing!=null && it.ssh===replacing }
+                ?: Page(host.optString("id"),host.optString("name"),R.drawable.ic_terminal)
+            page.ssh=session
+            page.title=host.optString("name")
+            showPage(page)
         } catch(e:Exception) { notice(e.message ?: L("连接失败")) }
     }
     private fun connectDialog(existing:JSONObject?,index:Int?,replacing:Session?=null,initialGroup:String="") {
@@ -720,29 +820,113 @@ class MainActivity : Activity() {
         }
         connectDialog(if(index==null) session.host else hosts.getJSONObject(index),index,session)
     }
-    private fun rebuildTabs() {
-        tabsRow.removeAllViews();footer.text=L("SSH · UTF-8   {0} 个会话" ,sessions.size)
-        updateNavigation()
-        for(session in sessions) {
-            val tab=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL;background=surface(if(selected===session) panel else sidebar).apply { if(selected===session) setStroke(dp(1),mint) } }
-            tab.addView(button("${sessionMark(session)} ${session.host.optString("name")}") { showSession(session) }.apply { setTextColor(if(selected===session) mint else secondary) })
-            fun closeTab() {
-                val position=sessions.indexOf(session)
-                disconnect(session);sessions.remove(session)
-                if(selected===session) { (sessions.getOrNull(position) ?: sessions.lastOrNull())?.let { showSession(it) } ?: showHosts() } else rebuildTabs()
-            }
-            tab.addView(button("×") { if(session.closed || session.frame.optBoolean("ended")) closeTab() else AlertDialog.Builder(this).setTitle(L("关闭会话？")).setMessage(L("连接将断开，远端任务可能中断。")).setNegativeButton(L("取消"),null).setPositiveButton(L("关闭")) { _,_->
-                closeTab()
-            }.show() }.apply { contentDescription=L("关闭 {0} 会话" ,session.host.optString("name")) })
-            tabsRow.addView(tab)
-            if(selected===session && displayedSession!==session) tab.post { tab.requestRectangleOnScreen(android.graphics.Rect(0,0,tab.width,tab.height),true) }
+    internal fun openDatabasePage(profile:JSONObject, view:View, close:()->Unit) {
+        val name=profile.optString("name").ifBlank { profile.optString("database") }
+        showPage(Page(profile.optString("id"),name,R.drawable.ic_database,view,close=close))
+    }
+
+    internal fun removePage(view:View) {
+        pages.items.firstOrNull { it.view===view }?.let(::removeTab)
+    }
+
+    private fun removeTab(page:Page) {
+        val active=pages.current===page
+        val inWorkspace=!wide && hostPane.visibility==View.VISIBLE
+        pages.remove(page)
+        if(active) {
+            content.removeAllViews()
+            selected=null
+            if(!inWorkspace && pages.current!=null) resumePage() else showHosts()
+        } else rebuildTabs()
+        if(inWorkspace || pages.current==null) rebuildTabs()
+        if(wide) refreshWorkspaceRows()
+        if(pendingSync) changed()
+    }
+
+    private fun closeSession(session:Session) {
+        val page=pages.items.firstOrNull { it.ssh===session } ?: return
+        fun close() {
+            if(!session.closed) disconnect(session)
+            sessions.remove(session)
+            removeTab(page)
         }
-        displayedSession=selected
+        if(session.closed || session.frame.optBoolean("ended")) close()
+        else AlertDialog.Builder(this).setTitle(L("关闭会话？"))
+            .setMessage(L("连接将断开，远端任务可能中断。"))
+            .setNegativeButton(L("取消"),null)
+            .setPositiveButton(L("关闭")) { _,_->close() }.show()
+    }
+
+    private fun resumePage() {
+        pages.current?.let(::showPage) ?: showEmptySession()
+    }
+
+    private fun showPage(page:Page) {
+        if(page.editor!=null && syncBusy && page!==pages.current) {
+            notice(L("同步正在进行，请稍后重试"))
+            return
+        }
+        if(page===pages.current && content.childCount>0 && (content.parent as View).visibility==View.VISIBLE &&
+            (wide || hostPane.visibility==View.GONE) && (page.ssh==null || selected===page.ssh)) {
+            if(wide) hostPane.visibility=View.VISIBLE
+            return
+        }
+        if(pages.current!==page || hostPane.visibility==View.VISIBLE) leavePage()
+        pages.select(page)
+        if(pendingSync && page.editor==null) changed()
+        selected=page.ssh
+        hostPane.visibility=if(wide) View.VISIBLE else View.GONE
+        (content.parent as View).visibility=View.VISIBLE
+        content.removeAllViews()
+        rebuildTabs()
+        if(wide) refreshWorkspaceRows()
+        val view=page.view
+        if(view!=null) {
+            (view.parent as? android.view.ViewGroup)?.removeView(view)
+            content.addView(view,LinearLayout.LayoutParams(-1,-1))
+            view.requestApplyInsets()
+        } else showSession(requireNotNull(page.ssh))
+    }
+
+    private fun rebuildTabs() {
+        tabsRow.removeAllViews()
+        val strip=tabsRow.parent as HorizontalScrollView
+        (strip.parent as View).visibility=if(pages.items.isEmpty()) View.GONE else View.VISIBLE
+        updateNavigation()
+        for(page in pages.items) {
+            val active=page===pages.current
+            val color=if(active) mint else secondary
+            val tab=label(page.title,12f,color).apply {
+                gravity=android.view.Gravity.CENTER
+                maxLines=1
+                ellipsize=android.text.TextUtils.TruncateAt.END
+                maxWidth=dp(if(wide) 192 else 148)
+                minWidth=dp(88)
+                setPadding(dp(10),0,dp(10),0)
+                val icon=this@MainActivity.getDrawable(page.icon)!!.mutate()
+                icon.setTint(color)
+                icon.setBounds(0,0,dp(16),dp(16))
+                setCompoundDrawablesRelative(icon,null,null,null)
+                compoundDrawablePadding=dp(5)
+                isSelected=active
+                isFocusable=true
+                if(active) {
+                    setTypeface(null,Typeface.BOLD)
+                    background=android.graphics.drawable.GradientDrawable().apply {
+                        setColor(panel)
+                        val r=dp(10).toFloat()
+                        cornerRadii=floatArrayOf(r,r,r,r,0f,0f,0f,0f)
+                    }
+                }
+                setOnClickListener { if(!active) showPage(page) }
+            }
+            tabsRow.addView(tab,LinearLayout.LayoutParams(-2,dp(48)))
+            if(active) tab.post {
+                if(tab.parent===tabsRow) strip.scrollTo(tab.left-(strip.width-tab.width)/2,0)
+            }
+        }
     }
     private fun showSession(session:Session) {
-        toolbar.visibility=if(wide) View.VISIBLE else View.GONE
-        selected=session;lastSession=session;hostPane.visibility=if(wide) View.VISIBLE else View.GONE
-        (content.parent as View).visibility=View.VISIBLE;content.removeAllViews();rebuildTabs()
         val connectionBar=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
         connectionBar.addView(label("${session.host.optString("user")}@${session.host.optString("address")}:${session.host.optInt("port",22)}",12f,secondary).apply {
             typeface=Typeface.MONOSPACE;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.MIDDLE
@@ -853,12 +1037,15 @@ class MainActivity : Activity() {
     private fun updateNavigation() {
         if(!::hostNavigation.isInitialized) return
         listOf(hostNavigation,sessionNavigation).forEachIndexed { index,item ->
-            val active=if(index==0) selected==null && hostPane.visibility==View.VISIBLE else selected!=null || hostPane.visibility!=View.VISIBLE
-            item.background=if(active) android.graphics.drawable.InsetDrawable(surface((mint and 0x00FFFFFF) or 0x24000000,18),dp(10),0,dp(10),0) else null
+            val active=(index==0)==(hostPane.visibility==View.VISIBLE)
+            item.background=if(active) android.graphics.drawable.InsetDrawable(surface((mint and 0x00FFFFFF) or 0x24000000,18),dp(24),0,dp(24),0) else null
+            // Drawable insets are visual only. Keep both labels centered in equal hit areas.
+            item.setPadding(0,0,0,0)
             item.isSelected=active
             (item.getChildAt(0) as ImageView).setColorFilter(if(active) mint else secondary)
             (item.getChildAt(1) as TextView).apply {
-                text=if(index==1 && sessions.isNotEmpty()) L("会话")+" · "+sessions.size else L(if(index==0) "工作区" else "会话")
+                text=if(index==0) L("工作区") else L("已打开")+if(pages.items.isEmpty()) "" else " · "+pages.items.size
+                item.contentDescription=text
                 setTextColor(if(active) mint else secondary)
             }
         }
@@ -893,11 +1080,19 @@ class MainActivity : Activity() {
                 settingsWindow=null;settingsBack=null
             }
         }
+        showFormPage(dialog, title, body) { closeSettingsPage() }
+        return dialog
+    }
+
+    internal fun showFormPage(dialog: android.app.Dialog, title: String, body: View,
+                              footer: View? = null, back: () -> Unit) {
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val page=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setBackgroundColor(chromeBackground)}
         val header=LinearLayout(this).apply {gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(20),dp(12),dp(20),dp(12))}
-        header.addView(roundIcon(L("返回"),R.drawable.ic_back) {closeSettingsPage()},LinearLayout.LayoutParams(dp(40),dp(40)))
+        header.addView(roundIcon(L("返回"),R.drawable.ic_back) {back()},LinearLayout.LayoutParams(dp(48),dp(48)))
         header.addView(label(title,22f).apply {setTypeface(null,Typeface.BOLD);setPadding(dp(14),0,0,0)},LinearLayout.LayoutParams(0,-2,1f))
         page.addView(header);page.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        if (footer != null) page.addView(footer)
         page.setOnApplyWindowInsetsListener {view,insets ->
             if(android.os.Build.VERSION.SDK_INT>=30) {
                 val bars=insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime())
@@ -911,7 +1106,7 @@ class MainActivity : Activity() {
         dialog.setContentView(page)
         val firstShow=!dialog.isShowing
         dialog.show()
-        if(firstShow && android.os.Build.VERSION.SDK_INT>=33) {
+        if(dialog === settingsWindow && firstShow && android.os.Build.VERSION.SDK_INT>=33) {
             dialog.onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY) {closeSettingsPage()}
         }
         dialog.window?.apply {
@@ -924,7 +1119,6 @@ class MainActivity : Activity() {
             if(android.os.Build.VERSION.SDK_INT>=30) setDecorFitsSystemWindows(false)
             page.requestApplyInsets()
         }
-        return dialog
     }
     private fun settingsDialog() {
         val body=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(20),0,dp(20),dp(24))}
@@ -939,12 +1133,12 @@ class MainActivity : Activity() {
             row.addView(text,LinearLayout.LayoutParams(0,-2,1f));row.addView(ImageView(this).apply {setImageResource(R.drawable.ic_chevron);setColorFilter(secondary);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(18),dp(18)))
             body.addView(row,LinearLayout.LayoutParams(-1,-2).apply {bottomMargin=dp(12)})
         }
-        row(L("外观"),L(if(light) "亮色" else "暗色"),R.drawable.ic_settings) {appearanceDialog()}
+        row(L("外观"),L(if(light) "亮色" else "暗色"),R.drawable.ic_appearance) {appearanceDialog()}
         row(L("终端"),L("等宽字体")+" · "+preferences.getFloat("terminalSize",if(wide) 14f else 11f).toInt()+" sp",R.drawable.ic_terminal) {terminalSettings()}
         row(L("安全"), L(if (appLock?.enabled == true) "应用锁已开启" else "应用锁已关闭"), R.drawable.ic_lock) { securitySettings() }
         row(L("同步"),"S3 / R2 · OneDrive",R.drawable.ic_sync) {syncDialog()}
         row(L("语言"),when(Localization.language) {"en"->"English";"zh"->"简体中文";else->L("跟随系统")},R.drawable.ic_language) {languageDialog()}
-        row(L("关于"),"PocketSSH",R.drawable.ic_settings) {aboutDialog()}
+        row(L("关于"),"PocketSSH",R.drawable.ic_info) {aboutDialog()}
         page=settingsPage(L("设置"),ScrollView(this).apply {addView(body)})
     }
     private enum class LockChange { ENABLE, CHANGE, DISABLE, BIOMETRIC }
@@ -974,12 +1168,10 @@ class MainActivity : Activity() {
         if (gate.enabled) {
             if (gate.canChangeLocally()) {
                 body.addView(button(L("修改统一加密密码")) { changeLock(gate, LockChange.CHANGE) })
-            } else {
-                body.addView(label(L("同步成功后，解锁将使用同步时保存的加密密码。"), 13f, secondary))
             }
             if (android.os.Build.VERSION.SDK_INT >= 28) {
                 toggle(L("生物识别解锁"), gate.biometric, LockChange.BIOMETRIC)
-                body.addView(label(L("可使用系统已录入的生物识别解锁，也可随时输入统一加密密码。"), 13f, secondary))
+                body.addView(label(L("使用已录入的指纹或面容快速解锁。"), 13f, secondary))
             }
         }
         settingsPage(L("安全"), scroll) { settingsDialog() }
@@ -1019,7 +1211,7 @@ class MainActivity : Activity() {
             if (destroyed || locked || !prompt.isShowing) return
             try {
                 action()
-                updateCapturePolicy()
+                updateRecentsPrivacy()
                 prompt.dismiss()
                 securitySettings()
             } catch (_: Exception) {
@@ -1255,10 +1447,11 @@ class MainActivity : Activity() {
         form.addView(label(L("更改即时生效，仅保存在本机。"),12f,secondary));refresh(false)
         settingsPage(L("终端"),ScrollView(this).apply { addView(form) }) {settingsDialog()}
     }
-    private fun syncField(parent:LinearLayout,title:String,value:String,masked:Boolean=false):EditText {
-        val edit=field(parent,title,value,masked)
+    internal fun syncField(parent:LinearLayout,title:String,value:String,masked:Boolean=false):EditText {
+        val edit=field(parent,title,value,masked).apply { id=View.generateViewId(); hint=null }
         val group=edit.parent as LinearLayout
         (group.getChildAt(0) as TextView).apply {
+            labelFor=edit.id
             textSize=12f*interfaceScale;setTag(R.id.preference_base_size,12f)
             setTextColor(primary);setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));setPadding(0,0,0,dp(5))
         }
@@ -1313,12 +1506,14 @@ class MainActivity : Activity() {
             imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
         val group = edit.parent as LinearLayout
-        group.removeView(edit)
+        val caption = group.getChildAt(0) as TextView
+        group.removeView(caption)
+        caption.setPadding(0, 0, 0, 0)
         val row = LinearLayout(this).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
-            addView(edit, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(caption, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        group.addView(row)
+        group.addView(row, 0)
         fun icon(resource: Int, description: String) = ImageButton(this, null, android.R.attr.borderlessButtonStyle).apply {
             setImageResource(resource)
             contentDescription = description
@@ -1333,6 +1528,8 @@ class MainActivity : Activity() {
             revealed = visible
             val start = edit.selectionStart
             val end = edit.selectionEnd
+            edit.setHorizontallyScrolling(!visible)
+            edit.maxLines = if (visible) 4 else 1
             edit.transformationMethod = if (visible) null else android.text.method.PasswordTransformationMethod.getInstance()
             if (start >= 0 && end >= 0) edit.setSelection(start, end)
             eye.setImageResource(if (visible) R.drawable.ic_eye_off else R.drawable.ic_eye)
@@ -1372,7 +1569,7 @@ class MainActivity : Activity() {
         return edit
     }
 
-    private fun syncDisclosure(parent:LinearLayout,title:String,section:LinearLayout):(Boolean)->Unit {
+    internal fun syncDisclosure(parent:LinearLayout,title:String,section:LinearLayout):(Boolean)->Unit {
         val arrow=ImageView(this).apply {setImageResource(R.drawable.ic_chevron);setColorFilter(secondary)}
         val header=LinearLayout(this).apply {
             gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),0,dp(14),0);background=surface(panel,12);isFocusable=true
@@ -1386,7 +1583,7 @@ class MainActivity : Activity() {
         header.setOnClickListener {expand(section.visibility!=View.VISIBLE)}
         return expand
     }
-    private fun syncProgress() = label("",12f,secondary).apply {
+    internal fun syncProgress() = label("",12f,secondary).apply {
         setPadding(0,dp(6),0,dp(4));visibility=View.GONE
         addTextChangedListener(object:android.text.TextWatcher {
             override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) {}
@@ -1497,6 +1694,7 @@ class MainActivity : Activity() {
         })
         fun run(test:Boolean,rebuild:Boolean=false) {
             if(syncBusy) {progress.text=L("同步正在进行，请稍后重试");return}
+            if(!test && editors.any { !it.canSync }) { progress.text=L("同步前请先关闭便签标签");return }
             val secret=password() ?: return
             syncBusy=true;setFormEnabled(body,false);dialog.setCancelable(false)
             for(which in listOf(AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE)) dialog.getButton(which).isEnabled=false
@@ -1573,6 +1771,7 @@ class MainActivity : Activity() {
         val progress=syncProgress();form.addView(progress)
         fun run(test:Boolean) {
             if(syncBusy) { progress.text=L("同步正在进行，请稍后重试");return }
+            if(!test && editors.any { !it.canSync }) { progress.text=L("同步前请先关闭便签标签");return }
             val globalPassword=password() ?: return
             val settings=JSONObject().put("endpoint",endpoint.text.toString().trim()).put("region",region.text.toString().trim()).put("accessKey",access.text.toString().trim()).put("secretKey",secret.text.toString()).put("prefix",prefix.text.toString().trim()).put("bucket",bucket.text.toString().trim())
             val action=request(if(test) "s3_test" else "sync").put("config",settings).put("password",globalPassword).put("hosts",JSONArray(hosts.toString()))
@@ -1624,7 +1823,7 @@ class MainActivity : Activity() {
         else receiveResult(requestCode, resultCode, data)
     }
     private fun receiveResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
-        if(requestCode==82) { if(resultCode==RESULT_OK) data?.data?.let { noteEditor?.importImage(it) };return }
+        if(requestCode==82) { if(resultCode==RESULT_OK) data?.data?.let { imageRecipient?.importImage(it) };imageRecipient=null;return }
         if(postgres.exportResult(requestCode,resultCode,data)) return
         if(zmodem.result(requestCode,resultCode,data)) return
         if(requestCode!=41 || resultCode!=RESULT_OK) return
@@ -1644,10 +1843,16 @@ class MainActivity : Activity() {
     }
     override fun onConfigurationChanged(config:android.content.res.Configuration) {
         super.onConfigurationChanged(config)
-        if (!workspaceStarted || locked) return
-        hostPane.layoutParams=LinearLayout.LayoutParams(if(wide) dp(280) else -1,-1)
-        val current=selected
-        if(current!=null) showSession(current) else showHosts()
+        if (workspaceStarted && !locked) adaptWorkspace()
+    }
+    private fun adaptWorkspace() {
+        if(layoutWide==wide) return
+        layoutWide=wide
+        (hostNavigation.parent as View).visibility=if(wide) View.GONE else View.VISIBLE
+        hostPane.layoutParams=LinearLayout.LayoutParams(if(wide) dp(248) else -1,-1)
+        root.requestApplyInsets()
+        renderHosts()
+        if(pages.current!=null || wide) resumePage() else showHosts()
     }
     // Android 13+ uses the dispatcher above; this override serves Android 8–12.
     @android.annotation.SuppressLint("GestureBackNavigation")
@@ -1655,16 +1860,25 @@ class MainActivity : Activity() {
     override fun onBackPressed() { navigateBack() }
     private fun navigateBack() {
         if (locked) { moveTaskToBack(true); return }
-        if(selected!=null && !wide) showHosts()
-        else if(sessions.any { !it.closed }) AlertDialog.Builder(this).setTitle(L("退出 PocketSSH？"))
-            .setMessage(L("退出将断开所有 SSH 会话。")).setNegativeButton(L("取消"),null)
+        val editor=pages.current?.editor
+        if(editor!=null && (wide || hostPane.visibility==View.GONE)) editor.back {
+            if(pages.current?.editor===editor) {
+                if(wide) requestWorkspaceExit() else showHosts()
+            }
+        }
+        else if(hostPane.visibility==View.GONE) showHosts()
+        else requestWorkspaceExit()
+    }
+    private fun requestWorkspaceExit() {
+        if(pages.items.any { it.ssh?.closed==false || it.icon==R.drawable.ic_database }) AlertDialog.Builder(this).setTitle(L("退出 PocketSSH？"))
+            .setMessage(L("退出将断开连接，未保存的 SQL 将丢失。")).setNegativeButton(L("取消"),null)
             .setPositiveButton(L("退出")) { _,_-> finish() }.show()
         else finish()
     }
     override fun finish() {
         if(!workspaceStarted || exitReady || !vaultReady || destroyed) { super.finish();return }
         if(syncBusy) { exitRequested=true;showQuitProgress();return }
-        automaticSync(true)
+        if(editors.all { it.save() }) automaticSync(true)
     }
     private fun saveS3Success(result:JSONObject, config:JSONObject, extra:Map<String,String> = emptyMap()) {
         check(vaultReady)
@@ -1736,6 +1950,7 @@ class MainActivity : Activity() {
         curtain = null
         if (!workspaceStarted) startWorkspace()
         else if (intent.data?.scheme == "msauth") handleOneDriveCallback(intent.data.toString())
+        adaptWorkspace()
         val result = pendingResult
         pendingResult = null
         result?.invoke()
@@ -1765,13 +1980,13 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         hideSyncKey?.run()
-        noteEditor?.save()
+        editors.forEach { it.save() }
         super.onPause()
     }
     override fun onDestroy() {
         curtain?.dismiss()
         appLock?.cancel()
-        handler.removeCallbacks(deferredSync);noteEditor?.dispose()
+        handler.removeCallbacks(deferredSync);editors.forEach { it.dispose() }
         hideQuitProgress()
         zmodem.destroy()
         postgres.destroy()

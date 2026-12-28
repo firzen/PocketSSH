@@ -30,6 +30,24 @@ function wrap(node,tag){
   node.append(child)
 }
 
+// Rich clipboard formats can wrap each Markdown row in a paragraph and
+// auto-link URLs inside code spans. Prefer the original table in that case.
+export function markdownTablePaste(text,parser){
+  if(!text.includes("|")||!text.includes("-"))return null
+  const markdown=text.replace(/\r\n?/g,"\n")
+  const lines=markdown.split("\n").filter(line=>line.trim())
+  // Only repair paragraph spacing for a standalone pipe table. Leave
+  // surrounding prose, adjacent tables and fenced examples intact.
+  const separator=/^ {0,3}\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*$/
+  if(lines.length>=2&&separator.test(lines[1])&&lines.every(line=>/^ {0,3}\|.*\|/.test(line))&&
+     !lines.slice(2).some(line=>separator.test(line))){
+    const compact=lines.join("\n")
+    const [grid,extra]=parser.lexer(compact)
+    if(!extra&&grid?.type==="table"&&grid.rows.length===lines.length-2)return {markdown:compact,block:true}
+  }
+  return parser.lexer(markdown).some(token=>token.type==="table")?{markdown,block:true}:null
+}
+
 // Keep pasted markup in an inert template. Never attach clipboard nodes to the editor.
 export function formattedPaste(data){
   const html=data.getData("text/html")

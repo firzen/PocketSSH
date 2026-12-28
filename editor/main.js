@@ -11,7 +11,7 @@ import Placeholder from "@tiptap/extension-placeholder"
 import {EditorState,TextSelection} from "@tiptap/pm/state"
 import {closeHistory} from "@tiptap/pm/history"
 import {common,createLowlight} from "lowlight"
-import {formattedPaste} from "./paste.js"
+import {formattedPaste,markdownTablePaste} from "./paste.js"
 import {sourceDoc,sourceExtensions,sourceCommand,replace} from "./source.js"
 import {tableTools,tableAction} from "./tables.js"
 import {findPanel} from "./search.js"
@@ -225,10 +225,14 @@ document.addEventListener("paste",e=>{
   const inCode=ed===rich?(ed.isActive("codeBlock")||ed.isActive("code")):
     (text.slice(0,from-1).match(/^\s*(?:```|~~~)/gm)||[]).length%2===1
   let formatted
-  if(!inCode&&!data.types.includes("text/markdown")){
-    try {formatted=formattedPaste(data)}catch{}
+  const markdown=data.getData("text/markdown")
+  if(!inCode){
+    try {
+      formatted=markdownTablePaste(markdown||plain,rich.markdown.instance)
+      if(!formatted&&!markdown)formatted=formattedPaste(data)
+    }catch{}
   }
-  let value=formatted?.markdown||data.getData("text/markdown")||plain
+  let value=formatted?.markdown||markdown||plain
   if(!value)return
   if(ed===source){
     if(formatted?.block){

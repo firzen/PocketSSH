@@ -2,6 +2,13 @@
 package com.example.pocketssh
 
 internal val englishCatalog = mapOf(
+        "新建 SSH 会话" to "New SSH session",
+        "已打开" to "Open",
+        "从工作区打开 SSH、数据库或便签。" to "Open an SSH session, database, or note from the workspace.",
+        "请先关闭这条便签" to "Close this note first",
+        "退出将断开连接，未保存的 SQL 将丢失。" to "Exiting disconnects sessions and discards unsaved SQL.",
+        "同步前请先关闭便签标签" to "Close open notes before syncing",
+        "关闭当前标签" to "Close current tab",
         "\n本机资料已保留。" to "\nLocal data has been preserved.",
         "Bucket 或目录前缀无效" to "Invalid bucket or key prefix",
         "Bucket（无法识别地址时填写，路径式访问）" to "Bucket (required if not detected; path-style access)",
@@ -803,4 +810,7 @@ internal val englishCatalog = mapOf(
         "显示 {0}" to "Show {0}",
         "复制 {0}" to "Copy {0}",
         "请先设置统一加密密码，再查看或复制密钥。" to "Set an encryption password before revealing or copying keys.",
+        "连接信息" to "Connection details",
+        "身份认证" to "Authentication",
+        "使用已录入的指纹或面容快速解锁。" to "Unlock quickly with an enrolled fingerprint or face.",
 )

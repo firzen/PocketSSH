@@ -71,13 +71,13 @@ func check(_ value:Bool,_ what:String) throws {
         try await Task.sleep(for:.milliseconds(150))
         let richPaste = """
         (() => {
-          window.pasteFixture=(html,plain)=>{
+          window.pasteFixture=(html,plain,target="#edit .tiptap")=>{
             const data=new DataTransfer()
             data.setData("text/plain",plain)
             data.setData("text/html",html)
             const e=new Event("paste",{bubbles:true,cancelable:true})
             Object.defineProperty(e,"clipboardData",{value:data})
-            return !document.querySelector("#edit .tiptap").dispatchEvent(e)
+            return !document.querySelector(target).dispatchEvent(e)
           }
           return pasteFixture('<p><strong>样例标题</strong></p><ol><li><code>6. demo alpha</code></li><li>demo beta</li></ol><ul><li>项目一</li><li><a href="https://example.invalid/docs">文档</a></li></ul><script>bad()</script>', '样例标题 demo alpha demo beta 项目一 文档')
         })()
@@ -94,6 +94,29 @@ func check(_ value:Bool,_ what:String) throws {
         editor.command("undo")
         try await Task.sleep(for:.milliseconds(150))
         try check(book.item(n.id)?.text == n.text,"Rich paste undo failed")
+        try check(try await js(#"""
+        (() => {
+          window.gridRows = ['| 配置项 | 当前值 |','|---|:---|','| 服务地址 | `https://example.invalid` |','| Bucket | `demo`']
+          window.gridHTML = gridRows.map(row=>'<p>'+row.replace('https://example.invalid','<a href="https://example.invalid">https://example.invalid</a>')+'</p>').join('')
+          pasteFixture(gridHTML,gridRows.join('\r\n\r\n'))
+          return window.notes.snapshot().text.startsWith(gridRows.join('\n')+'\n\n# PocketSSH')
+        })()
+        """#),"Markdown clipboard table split into paragraphs or escaped")
+        editor.command("undo")
+        try await Task.sleep(for:.milliseconds(150))
+        editor.mode = .live
+        try await Task.sleep(for:.milliseconds(200))
+        try check(try await js(#"""
+        (() => {
+          pasteFixture(gridHTML,gridRows.join('\n'),'article .tiptap')
+          const grid=document.querySelector('article table')
+          return grid?.rows.length===3 && grid.rows[1].cells[1].querySelector('code')?.textContent==='https://example.invalid'
+        })()
+        """#),"Live Markdown paste lost the table or inline code")
+        editor.command("undo")
+        try await Task.sleep(for:.milliseconds(150))
+        editor.mode = .split
+        try await Task.sleep(for:.milliseconds(200))
         try check(try await js("pasteFixture('<pre># Sample</pre>','# Sample'); window.notes.snapshot().text.startsWith('# Sample# PocketSSH')"),"Plain Markdown was reformatted")
         editor.command("undo")
         try await Task.sleep(for:.milliseconds(150))

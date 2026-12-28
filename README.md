@@ -5,13 +5,13 @@
 <h1 align="center">PocketSSH</h1>
 <p align="center"><strong>A cross-platform SSH client that keeps connection data in sync.</strong></p>
 
-PocketSSH combines saved hosts, tabbed terminals and encrypted cloud sync. Android and macOS 0.7.3 use incremental workspace V4. Upgrade both devices before resuming edits. The Windows client is discontinued and no longer receives updates.
+PocketSSH brings SSH terminals, PostgreSQL connections and Markdown notes into one workspace. [Version 0.7.4](https://github.com/firzen/PocketSSH/releases/tag/v0.7.4) for Android and macOS uses incremental workspace V4. Upgrade both devices before resuming edits. The Windows client is discontinued and no longer receives updates.
 
 ## Highlights
 
 - **Encrypted workspace sync.** Use S3, Cloudflare R2 or OneDrive to sync saved data between devices running the same workspace format. Running sessions remain on their original device.
 - **A workspace for multiple servers.** Group and search saved hosts, open quick connections, and switch between session tabs. Disconnect or reconnect individual sessions without leaving the workspace.
-- **Native interfaces on each platform.** SwiftUI on macOS and Kotlin on Android share a Rust core. Android adapts from phone navigation to a side-by-side host list and terminal on wider screens.
+- **Native interfaces on each platform.** SwiftUI on macOS and Kotlin on Android share a Rust core. Android uses a tab strip on phones and adds a workspace sidebar on wider screens.
 - **A terminal built for daily work.** UTF-8, wide characters, colors, alternate screen, bracketed paste, resizing, and scrollback. macOS adds drag selection and familiar keyboard shortcuts; Android provides a shortcut row for control sequences and navigation.
 - **File transfers alongside the shell.** Drag Finder files onto a macOS terminal for SFTP upload, or use remote `rz` / `sz` for ZMODEM transfers on macOS and Android, including nested SSH sessions.
 - **Encrypted data, self-managed storage.** Cloud data uses Argon2id and XChaCha20-Poly1305. Confirm host fingerprints before connecting, and authenticate with passwords or private keys, including passphrase-protected keys.
@@ -58,17 +58,33 @@ Android’s terminal shortcut row includes Esc, Tab, Ctrl-C, the Ctrl-A then D s
 
 On macOS, the workspace sidebar defaults to a single line per item. Hover over an item for details or use the workspace ⋯ menu to switch to two-line rows. Hover over a group to add an item or manage the group.
 
-Press Command-N or use + to add an item in the selected group. Arrow keys navigate groups and items. Return opens an item or toggles a group. Command-K focuses workspace search, including while editing Markdown. Shift-Command-K inserts a Markdown link. Groups follow natural name order with Ungrouped last. Items within each group appear in descending modification order, including in search results. Older connections with no recorded timestamp appear last, sorted by name. Search also includes empty groups. Escape clears a search. Use a group’s context menu to rename it, expand or collapse all groups, or move its contents before deleting it. Deleting an SSH host used by PostgreSQL requires reassigning its tunnels first. Android phones switch between hosts and sessions through bottom navigation; wider screens display hosts beside the terminal. Hold a host to edit it.
+Press Command-N or use + to add an item in the selected group. Arrow keys navigate groups and items. Return opens an item or toggles a group. Command-K focuses workspace search, including while editing Markdown. Shift-Command-K inserts a Markdown link. Groups follow natural name order with Ungrouped last. Items within each group appear in descending modification order, including in search results. Older connections with no recorded timestamp appear last, sorted by name. Search also includes empty groups. Escape clears a search. Use a group’s context menu to rename it, expand or collapse all groups, or move its contents before deleting it. Deleting an SSH host used by PostgreSQL requires reassigning its tunnels first.
 
 ## Android workspace
 
 Tap **Workspace → +** to create a group, SSH host, PostgreSQL connection or Markdown note. Use the + beside a group to add an item there. Tap a row to open it and hold to edit its details. The ⋯ menu switches between directory and detailed rows. Ctrl-K on a hardware keyboard focuses workspace search. Search includes note bodies. Numbered groups sort naturally, Ungrouped comes last, and the most recently modified items come first.
 
-Android uses the same bundled Tiptap editor as macOS. Tap the note title or ⋯ to choose Live, Source, Split or Read. The bottom toolbar opens text, paragraph and insertion panels. Choose **Insert → Insert image** to pick a local image. The header shows the Markdown character count and local save status. Edits save locally after one second. Tap the back arrow to close the editor and queue sync for saved changes. The workspace keeps its scroll position and search filter when a note closes and when sync updates the list. Removing the last reference deletes the encrypted image on save. Recent removals can be undone within the open editor, up to 32 MiB of encrypted images.
+### Switch between open items
+
+On a phone, use **Workspace** to find a saved item and **Open** to return to the last active tab. Swipe the tab strip horizontally to reach more tabs. On a wide screen, the workspace stays visible beside the tabs.
+
+- Tap an open item in the workspace to return to it. To open another terminal on the same host, choose **⋮ → New SSH session** on its row.
+- Switching tabs keeps the SSH connection, PostgreSQL results and SQL draft, or note editor available while the app stays running. The **×** at the end of the strip closes the selected tab. Save important SQL before closing or exiting.
+- PostgreSQL connections open read-only from the workspace. The connection form keeps **Test connection**, **Save** and **Connect** above the keyboard. Expand advanced settings for the port, TLS certificate and SSH tunnel.
+
+### Edit a note
+
+Use the mode menu above the note to choose **Live**, **Source** or **Read**. **Split** appears when the editor has at least 420 dp of width after accounting for the sidebar. Narrowing a split editor switches it to Source. Tap the search icon to find text. In editable modes you can also replace matches.
+
+While typing, use the bottom toolbar for text styles, paragraphs, inserts, undo and redo. Task lists are in the paragraph panel. Choose **Insert → Insert image** to pick a local image. Hide the keyboard to see the character count and local save status.
+
+Edits save locally after one second and when switching tabs. Automatic sync waits while a note is the active tab. Select another type of tab or close the note to resume pending sync. The editor keeps up to 32 MiB of removed encrypted images for undo. Unreferenced local images are cleaned up when the last note closes.
 
 To upgrade from Android 0.3.9, install the signed update over the old app and use the same cloud target and encryption password as on macOS. V4 merges local items and imports an existing V3 cloud workspace on first use. Older cloud formats require an up-to-date local copy. Check the first sync before deleting any old data.
 
-Both platforms use Tiptap for all four modes. The toolbar shows active formatting. On macOS, scroll horizontally to reach more tools in a narrow window. Open the table grid and point or drag to choose the number of columns × rows, up to 10 × 10. Press Escape to cancel. Live mode supports direct table editing. Select a cell and use the round handle to select the entire table or the edge handles to select a row or column. Column widths are temporary. Opening a note and switching modes preserve the original Markdown. Live edits can normalize Markdown formatting. Use Source for exact syntax and spacing.
+## Shared Markdown editor
+
+Both platforms use Tiptap for all four modes. When a clipboard contains both a Markdown table and formatted HTML, the editor prefers the Markdown table. It also recognizes standalone pipe tables with blank lines between rows. The toolbar shows active formatting. On macOS, scroll horizontally to reach more tools in a narrow window. Open the table grid and point or drag to choose the number of columns × rows, up to 10 × 10. Press Escape to cancel. Live mode supports direct table editing. Select a cell and use the round handle to select the entire table or the edge handles to select a row or column. Column widths are temporary. Opening a note and switching modes preserve the original Markdown. Live edits can normalize Markdown formatting. Use Source for exact syntax and spacing.
 
 ## Markdown notes on macOS
 
@@ -137,8 +153,9 @@ Each target has its own local baseline. Unchanged items follow the cloud, simult
 ## Data protection and current limits
 
 - **Local data:** macOS protects local records with a unified encryption password and optional automatic unlock. Android uses encrypted storage protected by Keystore.
+- **Android app lock.** In **Settings → Security**, require the encryption password at launch and when returning from the background. Biometric unlock is optional. Ordinary screens allow screenshots even with app lock enabled. Hide sensitive data before sharing a screenshot. The unlock screen and master password prompts remain protected.
 - **Cloud encryption:** Argon2id derives the encryption key; XChaCha20-Poly1305 encrypts and authenticates data. Saved connection credentials are included in encrypted sync. OneDrive authorization tokens are excluded from sync snapshots.
-- **Passwords:** changing the encryption password in place is not currently supported. On macOS, an explicitly confirmed rebuild can replace the encrypted cloud file with local data. It cannot recover records that exist only in the old cloud data.
+- **Passwords:** changing a local password does not re-encrypt an existing cloud workspace. On macOS, an explicitly confirmed rebuild can replace the encrypted cloud file with local data. It cannot recover records that exist only in the old cloud data.
 - **Missing features:** WebDAV, scheduled sync, terminal search, Android terminal text selection, and a persistent Android background service are not currently available. SSH connections are not guaranteed to survive process termination.
 - **Verification limits:** local protocol tests and native UI regressions do not replace real cloud, Android device/input-method, or full remote vim/tmux testing. Real OneDrive account authorization and cloud conditional-write compatibility still require integration testing.
 
