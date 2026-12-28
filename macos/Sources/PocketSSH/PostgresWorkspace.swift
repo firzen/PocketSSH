@@ -10,6 +10,9 @@ import SwiftUI
     @Published var sqlSelection: String?
     @Published var statement: String?
     @Published var objectMessage = ""
+    @Published var resultMixed = false
+    @Published var emptyResult = false
+    var hasFilters: Bool { !appliedSort.isEmpty || !appliedFilter.isEmpty }
     @Published var resultLimited = false
     @Published var activeOperation = ""
     @Published var objectMode = "数据"
@@ -124,6 +127,21 @@ import SwiftUI
         guard !busy, !closed else { return }
         let query = statement?.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty == false ? statement ?? sql : sql
         if !objectsOnly && query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return }
+        if !objectsOnly && viewingSQL && writable {
+            do {
+                let review = try Core.call(["op":"pg_review","sql":query])
+                if review["confirm"] as? Bool != false {
+                    let prompt = NSAlert()
+                    prompt.alertStyle = .warning
+                    prompt.messageText = L("确认执行 SQL？")
+                    let scope = statement == nil ? L("运行全部") : sqlSelection == nil ? L("当前语句") : L("选中语句")
+                    prompt.informativeText = [profile.name + " / " + profile.database,scope,L("此操作可能更改数据，执行后无法保证撤销。")].joined(separator:"\n")
+                    prompt.addButton(withTitle:L("取消"))
+                    prompt.addButton(withTitle:L("确认执行")).hasDestructiveAction = true
+                    guard prompt.runModal() == .alertSecondButtonReturn else { return }
+                }
+            } catch { message = error.localizedDescription; return }
+        }
         if !objectsOnly { showingPreview = false }
         execute(["op":objectsOnly ? "pg_objects" : "pg_query","id":handle,"sql":query],objectsOnly:objectsOnly)
     }
@@ -163,10 +181,13 @@ import SwiftUI
                         else if objectMode == "结构" { knownColumns[name] = values.compactMap { $0.first ?? nil } }
                     }
                     resultLimited = result["limited"] as? Bool == true
-                    let count = columns.isEmpty ? L("影响 {0} 行",result["affected"] as? Int ?? 0) : L("{0} 行",values.count)
+                    let returnsRows = !columns.isEmpty || result["row_result"] as? Bool == true
+                    emptyResult = returnsRows && values.isEmpty && !resultLimited
+                    let count = !returnsRows ? L("影响 {0} 行",result["affected"] as? Int ?? 0) : L("{0} 行",values.count)
                     message = count + " · " + String(Int(Date().timeIntervalSince(started) * 1000)) + " ms"
                     if resultLimited && !showingPreview { message += " · " + L("达到结果显示上限") }
-                    if result["mixed"] as? Bool == true { message += " · " + L("仅显示首个结果集，请分别执行") }
+                    resultMixed = result["mixed"] as? Bool == true
+                    if resultMixed { message += " · " + L("仅显示首个结果集，请分别执行") }
                 }
             } catch {
                 guard !closed else { return }
@@ -226,10 +247,12 @@ import SwiftUI
             if let current = self.object {
                 browseOptions[current.compactMap { $0 }] = (page, appliedSort, appliedDescending, appliedFilter, appliedValue)
             }
+            columns = []; rows = []; resultLimited = false
             let options = browseOptions[object.compactMap { $0 }] ?? (0, "", false, "", "")
             (page, appliedSort, appliedDescending, appliedFilter, appliedValue) = options
             (sortColumn, descending, filterColumn, filterValue) = (appliedSort, appliedDescending, appliedFilter, appliedValue)
         }
+        if objectMode != mode || viewingSQL { columns = []; rows = []; resultLimited = false }
         self.object = object
         objectMode = mode
         viewingSQL = false
@@ -299,7 +322,7 @@ import SwiftUI
         let panel = NSSavePanel()
         panel.nameFieldStringValue = showingPreview ? "postgres-preview.csv" : "postgres-result.csv"
         if showingPreview { panel.message = L("仅导出当前页。长文本可能已截断，二进制字段显示字节数。") }
-        else if resultLimited { panel.message = L("仅导出已显示的结果。") }
+        else if resultLimited || resultMixed { panel.message = L("仅导出已显示的结果。") }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         func csv(_ fields:[String?]) -> String {
             fields.map { value in value.map { "\"" + $0.replacingOccurrences(of:"\"",with:"\"\"") + "\"" } ?? "" }.joined(separator:",")
@@ -313,99 +336,138 @@ struct PostgresPanel: View {
     @ObservedObject var session: PostgresSession
     @AppStorage("compactUI") private var compact = false
 
-    var body: some View {
-        VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Text(session.profile.name).font(.headline).lineLimit(1)
-                Text(session.profile.database).foregroundStyle(.secondary).lineLimit(1)
-                if session.profile.tls == .disabled {
-                    Image(systemName:"lock.open").foregroundStyle(.orange).help(L("关闭 TLS"))
+    @State private var filters = false
+    let editConnection: () -> Void
+
+    private var header: some View {
+        HStack(spacing:10) {
+            Button(action:editConnection) {
+                HStack(spacing:6) {
+                    Image(systemName:"cylinder")
+                    Text(session.profile.name).fontWeight(.semibold).lineLimit(1)
+                    Image(systemName:"chevron.down").font(.caption2)
                 }
-                if session.closed { Text(L("已断开")).foregroundStyle(Chrome.secondary) }
-                else { Text(session.writable ? L("读写") : L("只读")).foregroundStyle(session.writable ? Color.orange : Color.secondary) }
-                if let object = session.object, !session.viewingSQL {
-                    Text(object.prefix(2).compactMap { $0 }.joined(separator: ".")).lineLimit(1)
+            }.foregroundStyle(Chrome.mint).help(L("编辑连接…"))
+            Text("/  " + session.profile.database).foregroundStyle(Chrome.secondary).lineLimit(1)
+            if session.profile.tls == .disabled {
+                Image(systemName:"lock.open").foregroundStyle(.orange).help(L("关闭 TLS"))
+            }
+            Spacer()
+            Label(session.closed ? L("已断开") : session.writable ? L("读写") : L("只读"),
+                  systemImage:session.closed ? "bolt.slash" : session.writable ? "exclamationmark.triangle" : "lock")
+                .font(.callout.weight(.medium)).fixedSize().padding(.horizontal,9).padding(.vertical,4)
+                .foregroundStyle(session.closed ? Chrome.secondary : session.writable ? Color.orange : Chrome.mint)
+                .background((session.writable ? Color.orange : Chrome.mint).opacity(0.11),in:RoundedRectangle(cornerRadius:6))
+        }.buttonStyle(.plain).padding(.horizontal,12).frame(height:compact ? 36 : 44).background(Chrome.sidebar)
+    }
+
+    private var modes: some View {
+        HStack(spacing:0) {
+            ForEach(["数据","结构","索引","SQL"], id:\.self) { mode in
+                let selected = session.viewingSQL ? mode == "SQL" : mode == session.objectMode
+                Button {
+                    if mode == "SQL" {
+                        if !session.viewingSQL {
+                            session.viewingSQL = true
+                            session.showingPreview = false
+                            session.columns = []; session.rows = []; session.message = ""
+                            session.emptyResult = false
+                        }
+                    } else if let object = session.object {
+                        session.browse(object,structure:mode == "结构",indexes:mode == "索引")
+                    }
+                } label: {
+                    Text(L(mode)).padding(.horizontal,14).frame(height:compact ? 32 : 39)
+                        .contentShape(Rectangle())
+                        .foregroundStyle(selected ? Chrome.mint : Chrome.secondary)
+                        .overlay(alignment:.bottom) { if selected { Chrome.mint.frame(height:2) } }
+                }.disabled(session.busy || (mode != "SQL" && (session.closed || session.object == nil)))
+            }
+            Spacer()
+            Button(L("停止")) { session.stop() }.keyboardShortcut(".",modifiers:.command)
+                .disabled(!session.busy || session.activeOperation.isEmpty)
+        }.padding(.horizontal,12).buttonStyle(.plain)
+        .overlay(alignment:.bottom) { Chrome.stroke.frame(height:1) }
+    }
+
+    private var filterPanel: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Picker(L("排序"),selection:$session.sortColumn) {
+                Text(L("默认")).tag("")
+                ForEach(session.columns,id:\.self) { Text($0).tag($0) }
+            }
+            Toggle(L("降序"),isOn:$session.descending)
+            Picker(L("筛选"),selection:$session.filterColumn) {
+                Text(L("默认")).tag("")
+                ForEach(session.columns,id:\.self) { Text($0).tag($0) }
+            }
+            TextField(L("筛选值"),text:$session.filterValue).disabled(session.filterColumn.isEmpty)
+            HStack {
+                Button(L("清除")) {
+                    session.sortColumn = ""; session.descending = false
+                    session.filterColumn = ""; session.filterValue = ""
+                    filters = false; session.applyPreview()
                 }
                 Spacer()
-                Button(L("停止")) { session.stop() }.keyboardShortcut(".",modifiers:.command).disabled(!session.busy || session.activeOperation.isEmpty)
-                if session.viewingSQL {
-                    Button(L("运行 SQL"), action: session.runSQL)
-                        .keyboardShortcut("r", modifiers: .command)
-                        .help(L("运行 SQL") + " (⌘R / ⌘↩)")
-                        .disabled(session.closed || session.busy || session.sql.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    Button(L("运行全部")) { session.viewingSQL = true; session.run() }
-                        .help(L("运行全部") + " (⌘⇧↩)")
-                        .disabled(session.closed || session.busy || session.sql.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                }
-                Button(L("导出 CSV")) { session.export() }.disabled(session.columns.isEmpty || session.busy || session.resultUnavailable)
-            }.buttonStyle(.borderless)
-                .padding(.horizontal,compact ? 8 : 12)
-                .frame(minHeight:compact ? 32 : 38)
-                .background(Chrome.sidebar)
-                .overlay(alignment:.bottom) { Chrome.stroke.frame(height:1) }
-            if let object = session.object {
-                HStack(spacing: 12) {
-                    ForEach(["数据","结构","索引","SQL"], id:\.self) { mode in
-                        Button(L(mode)) {
-                            switch mode {
-                            case "SQL":
-                                if !session.viewingSQL && !session.busy {
-                                    session.viewingSQL = true; session.showingPreview = false
-                                    session.columns = []; session.rows = []; session.message = ""
-                                }
-                            case "结构": session.browse(object, structure:true)
-                            case "索引": session.browse(object, indexes:true)
-                            default: session.browse(object)
-                            }
-                        }.buttonStyle(.borderless)
-                            .foregroundStyle((session.viewingSQL ? mode == "SQL" : mode == session.objectMode) ? Chrome.mint : Color.secondary)
-                    }
-                    Spacer()
-                }.padding(.horizontal,12)
-                    .disabled(session.closed)
+                Button(L("应用")) { filters = false; session.applyPreview() }.keyboardShortcut(.defaultAction)
             }
+        }.buttonStyle(.automatic).padding(16).frame(width:300).disabled(session.busy || session.closed)
+    }
+
+    private var tools: some View {
+        HStack(spacing:12) {
+            if session.viewingSQL {
+                Group {
+                    Button(action:session.runSQL) { Label(L("运行 SQL"),systemImage:"play.fill").foregroundStyle(Chrome.mint) }
+                        .keyboardShortcut("r",modifiers:.command).help(L("运行 SQL") + " (⌘R / ⌘↩)")
+                    Button(L("运行全部")) { session.run() }.help(L("运行全部") + " (⌘⇧↩)")
+                }.disabled(session.closed || session.busy || session.sql.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            } else {
+                Text((session.object ?? []).prefix(2).compactMap { $0 }.joined(separator:"."))
+                    .lineLimit(1).truncationMode(.middle).fontWeight(.semibold)
+            }
+            Spacer(minLength:0)
             if session.showingPreview {
-                HStack {
-                    Button { session.refreshPreview() } label: { Image(systemName:"arrow.clockwise") }
-                        .help(L("刷新"))
-                        .disabled(session.busy || session.closed)
-                    Button { session.page -= 1; session.refreshPreview() } label: { Image(systemName:"chevron.left") }
-                        .disabled(session.busy || session.page == 0 || session.closed)
-                    Text("\(session.page * 20 + (session.rows.isEmpty ? 0 : 1))–\(session.page * 20 + session.rows.count)").monospacedDigit()
-                    Button { session.page += 1; session.refreshPreview() } label: { Image(systemName:"chevron.right") }
-                        .disabled(session.busy || !session.resultLimited || session.closed)
-                    Picker(L("排序"),selection:$session.sortColumn) {
-                        Text(L("默认")).tag("")
-                        ForEach(session.columns,id:\.self) { Text($0).tag($0) }
-                    }
-                    Toggle(L("降序"),isOn:$session.descending)
-                    Picker(L("筛选"),selection:$session.filterColumn) {
-                        Text(L("默认")).tag("")
-                        ForEach(session.columns,id:\.self) { Text($0).tag($0) }
-                    }
-                    TextField(L("筛选值"),text:$session.filterValue).disabled(session.filterColumn.isEmpty)
-                    Button(L("应用")) { session.applyPreview() }.disabled(session.busy || session.closed)
-                    Button(L("清除")) {
-                        session.sortColumn = ""; session.descending = false
-                        session.filterColumn = ""; session.filterValue = ""
-                        session.applyPreview()
-                    }.disabled(session.busy || session.closed)
-                }
+                Group {
+                    Button { filters.toggle() } label: {
+                        Image(systemName:session.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    }.popover(isPresented:$filters) { filterPanel }.help(L("筛选"))
+                    Button { session.refreshPreview() } label: { Image(systemName:"arrow.clockwise") }.help(L("刷新"))
+                }.disabled(session.busy || session.closed)
             }
+            Button(action:session.export) { Label(L("导出 CSV"),systemImage:"square.and.arrow.up") }
+                .disabled(session.columns.isEmpty || session.busy || session.resultUnavailable)
+        }.padding(.horizontal,12).frame(height:compact ? 32 : 39).buttonStyle(.borderless)
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:0) {
+            header
+            modes
+            tools
+            Divider()
             if session.viewingSQL {
                 VSplitView {
-                    PostgresSQLEditor(text:$session.sql,selection:$session.sqlSelection,statement:$session.statement,session:session).frame(minHeight:110,idealHeight:150)
+                    PostgresSQLEditor(text:$session.sql,selection:$session.sqlSelection,statement:$session.statement,session:session)
+                        .frame(minHeight:100,idealHeight:160)
                     resultTable
                 }
-            } else {
-                resultTable
-            }
+            } else { resultTable }
             HStack(spacing:8) {
                 if session.busy { DelayedProgress().controlSize(.mini) }
-                if session.showingPreview { Text(L("预览值可能已截断")).font(.caption).foregroundStyle(Chrome.secondary) }
-                Text(session.message).font(.caption).foregroundStyle(Chrome.secondary).textSelection(.enabled)
-                Spacer()
-            }.padding(.horizontal,12).frame(minHeight:24)
+                if session.showingPreview {
+                    Button { session.page -= 1; session.refreshPreview() } label: { Image(systemName:"chevron.left") }
+                        .disabled(session.busy || session.page == 0 || session.closed).help(L("上一页"))
+                    Text(session.resultUnavailable || session.rows.isEmpty ? "—" : "\(session.page * 20 + 1)–\(session.page * 20 + session.rows.count)")
+                        .monospacedDigit().fixedSize()
+                    Button { session.page += 1; session.refreshPreview() } label: { Image(systemName:"chevron.right") }
+                        .disabled(session.busy || session.resultUnavailable || !session.resultLimited || session.closed).help(L("下一页"))
+                    Text(L("预览值可能已截断")).lineLimit(1)
+                }
+                Spacer(minLength:0)
+                Text(session.message).monospacedDigit().textSelection(.enabled).layoutPriority(1)
+            }.font(.caption).foregroundStyle(Chrome.secondary).buttonStyle(.borderless)
+                .padding(.horizontal,12).frame(minHeight:32).background(Chrome.sidebar)
         }.background(Chrome.background)
     }
     private var resultTable: some View {
@@ -415,10 +477,12 @@ struct PostgresPanel: View {
             session.descending = session.sortColumn == column && !session.descending
             session.sortColumn = column; session.applyPreview()
         } : nil).frame(minHeight:150)
-            .opacity(session.resultUnavailable ? 0.35 : 1)
+            .opacity(session.resultUnavailable ? 0 : 1)
             .allowsHitTesting(!session.resultUnavailable)
             .overlay {
-                if !session.busy && !session.resultUnavailable && !session.columns.isEmpty && session.rows.isEmpty {
+                if session.resultUnavailable && !session.viewingSQL {
+                    Text(session.message).foregroundStyle(Chrome.secondary).textSelection(.enabled)
+                } else if !session.busy && !session.resultUnavailable && session.emptyResult {
                     Text(L("没有结果")).font(.callout).foregroundStyle(Chrome.secondary)
                 }
             }
@@ -758,6 +822,7 @@ private struct PostgresSQLEditor: NSViewRepresentable {
         let scroll = NSScrollView()
         let editor = Editor(frame:NSRect(x:0,y:0,width:400,height:150))
         editor.session = session
+        editor.textContainerInset = NSSize(width:8,height:10)
         editor.isVerticallyResizable = true
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
@@ -781,7 +846,9 @@ private struct PostgresSQLEditor: NSViewRepresentable {
     }
     func updateNSView(_ scroll:NSScrollView,context:Context) {
         context.coordinator.owner = self
-        if let editor = scroll.documentView as? NSTextView, editor.string != text {
+        guard let editor = scroll.documentView as? NSTextView else { return }
+        editor.backgroundColor = NSColor(Chrome.background)
+        if editor.string != text {
             editor.string = text
             context.coordinator.highlight(editor)
             let selection = session.editorSelection
@@ -890,6 +957,10 @@ private struct PostgresResultTable: NSViewRepresentable {
             let cell = NSTextField(labelWithString:value ?? "NULL")
             cell.lineBreakMode = .byTruncatingTail
             cell.isSelectable = true
+            if index == 0 {
+                cell.textColor = .systemBlue
+                cell.font = .monospacedSystemFont(ofSize:12,weight:.regular)
+            }
             if value == nil {
                 cell.textColor = .secondaryLabelColor
                 cell.font = NSFontManager.shared.convert(.systemFont(ofSize:NSFont.systemFontSize),toHaveTrait:.italicFontMask)
@@ -905,7 +976,11 @@ private struct PostgresResultTable: NSViewRepresentable {
         view.delegate = context.coordinator
         view.target = context.coordinator
         view.doubleAction = #selector(Model.inspect(_:))
-        view.usesAlternatingRowBackgroundColors = true
+        view.usesAlternatingRowBackgroundColors = false
+        view.rowHeight = 28
+        view.gridStyleMask = [.solidHorizontalGridLineMask]
+        view.gridColor = NSColor(Chrome.stroke)
+        view.backgroundColor = NSColor(Chrome.background)
         view.columnAutoresizingStyle = .noColumnAutoresizing
         let scroll = NSScrollView()
         scroll.documentView = view
@@ -915,6 +990,8 @@ private struct PostgresResultTable: NSViewRepresentable {
     }
     func updateNSView(_ scroll:NSScrollView,context:Context) {
         guard let view = scroll.documentView as? NSTableView else { return }
+        view.backgroundColor = NSColor(Chrome.background)
+        view.gridColor = NSColor(Chrome.stroke)
         context.coordinator.sort = sort
         context.coordinator.available = available
         guard available else { return }
@@ -1223,6 +1300,12 @@ struct PostgresObjects: View {
                 .background(Chrome.background,in:RoundedRectangle(cornerRadius:7))
                 .overlay(RoundedRectangle(cornerRadius:7).strokeBorder(Chrome.stroke))
             if !session.objectMessage.isEmpty { Text(session.objectMessage).font(.caption) }
+            if !session.busy && session.objectMessage.isEmpty && session.objects.isEmpty {
+                Text(L("没有可用的表或视图")).foregroundStyle(Chrome.secondary)
+            }
+            if !session.objectSearch.isEmpty && !session.objects.isEmpty && !session.objects.contains(where: {
+                $0.prefix(2).compactMap { $0 }.joined(separator:".").localizedCaseInsensitiveContains(session.objectSearch)
+            }) { Text(L("没有匹配的表或视图")).foregroundStyle(Chrome.secondary) }
             PostgresObjectOutline(session:session,objects:session.objects,searchText:session.objectSearch,
                                   selected:session.object,compact:compact)
         }.font(.system(size:13)).background(Chrome.sidebar)
@@ -1289,6 +1372,8 @@ private struct PostgresObjectOutline: NSViewRepresentable {
             let cell = view.makeView(withIdentifier:identifier,owner:nil) as? NSTableCellView ?? makeCell(identifier)
             cell.textField?.stringValue = node.object == nil ? "\(node.title)  \(node.children.count)" : node.title
             cell.textField?.font = .systemFont(ofSize:13,weight:node.object == nil ? .semibold : .regular)
+            cell.textField?.textColor = NSColor(node.object == nil ? Chrome.secondary : Chrome.primary)
+            cell.imageView?.contentTintColor = NSColor(Chrome.secondary)
             cell.imageView?.image = NSImage(systemSymbolName:node.object == nil ? "folder" :
                                             node.object?.last == "VIEW" ? "eye" : "tablecells",accessibilityDescription:nil)
             cell.toolTip = node.object?.prefix(2).compactMap { $0 }.joined(separator:".") ?? node.title
@@ -1408,7 +1493,7 @@ private struct PostgresObjectOutline: NSViewRepresentable {
         view.outlineTableColumn = column
         view.headerView = nil
         view.indentationPerLevel = 12
-        view.style = .sourceList
+        view.style = .plain
         view.backgroundColor = .clear
         view.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         view.autoresizingMask = [.width]

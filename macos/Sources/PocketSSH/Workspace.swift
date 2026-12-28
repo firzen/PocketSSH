@@ -630,7 +630,9 @@ struct Workspace: View {
                     rename:{ notePrompt = NotePrompt(note:note,group:note.group) },
                     export:{ exportNote(note.id) }).id(ObjectIdentifier(editor))
             } else if let tab = currentDatabase {
-                PostgresPanel(session:tab).id(tab.id)
+                PostgresPanel(session:tab) {
+                    postgresEditor = postgresProfiles.first { $0.id == tab.profile.id } ?? tab.profile
+                }.id(tab.id)
             } else if let session = model.tabs.first(where: { $0.id == model.selected }) {
                 SessionPanel(session:session,reconnect: {
                     reconnect(session)

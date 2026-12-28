@@ -217,6 +217,7 @@ internal class PostgresWorkspace(
         val db = field(L("数据库名"), existing?.optString("database").orEmpty())
         val password = field(L("密码"), existing?.takeUnless { it.isNull("password") }?.optString("password").orEmpty(),
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        password.isSaveEnabled = false
         fun check(title: String, initial: Boolean) = CheckBox(activity).apply {
             text = title
             isChecked = initial
@@ -342,6 +343,13 @@ internal class PostgresWorkspace(
             }
             insets
         }
+        val light = theme() == R.style.PocketSSHLightTheme
+        val accent = if (light) 0xff106c50.toInt() else 0xff78dbb8.toInt()
+        val surface = if (light) 0xfff3f6f7.toInt() else 0xff19232b.toInt()
+        val canvasColor = if (light) 0xffffffff.toInt() else 0xff11191f.toInt()
+        val muted = if (light) 0xff596e7b.toInt() else 0xff92a6b3.toInt()
+        body.setBackgroundColor(canvasColor)
+        val compact = activity.resources.configuration.screenHeightDp < 480
         val mode = L(if (writable) "读写" else "只读")
         val heading = text("${profile.optString("name")} · ${profile.optString("database")}").apply {
             maxLines = 1
@@ -349,11 +357,17 @@ internal class PostgresWorkspace(
             setTypeface(null, android.graphics.Typeface.BOLD)
             textSize = 17f
         }
+        heading.setTextColor(accent)
+        heading.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_database,0,0,0)
+        heading.compoundDrawablePadding = dp(6)
         body.addView(LinearLayout(activity).apply {
+            setBackgroundColor(surface)
             gravity = android.view.Gravity.CENTER_VERTICAL
             addView(heading, LinearLayout.LayoutParams(0,-2,1f))
             addView(text(mode).apply {
-                if (writable) setTextColor(android.graphics.Color.rgb(204,107,0))
+                setTextColor(if (writable) (if (light) 0xff994900.toInt() else 0xffffb866.toInt()) else accent)
+                setBackgroundColor(if (writable) 0x22ff9500 else 0x1878dbb8)
+                setPadding(dp(8),dp(4),dp(8),dp(4))
             })
             addView(Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
                 text = L("关闭")
@@ -361,10 +375,8 @@ internal class PostgresWorkspace(
             })
         })
         val context = text("SQL").apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
-        body.addView(context)
-        val light = theme() == R.style.PocketSSHLightTheme
-        val accent = if (light) 0xff386529.toInt() else 0xff78d9b8.toInt()
-        val surface = if (light) 0xffffffff.toInt() else 0xff202c34.toInt()
+        context.setTypeface(null,android.graphics.Typeface.BOLD)
+        context.setPadding(dp(8),0,0,0)
         fun rounded(color: Int) = android.graphics.drawable.GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(10).toFloat()
@@ -414,7 +426,14 @@ internal class PostgresWorkspace(
             }
         })
         var showResults = false
-        val status = text().apply { setPadding(0,dp(4),0,dp(6)); maxLines = 3 }
+        val status = text().apply {
+            setPadding(dp(8),dp(5),dp(8),dp(5))
+            maxLines = 3
+            textSize = 12f
+            setTextColor(muted)
+            setBackgroundColor(surface)
+            fontFeatureSettings = "tnum"
+        }
         val resultView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         var busy = false
         requestClose = {
@@ -439,7 +458,10 @@ internal class PostgresWorkspace(
         var previewAvailable = false
         val controls = mutableListOf<Button>()
         var refreshControls: () -> Unit = {}
-        val results = scroll(resultView)
+        val results = resultView
+        var resultMode = "SQL"
+        var previewColumns = JSONArray()
+        var operationId = 0
         var sqlPage = 0
         var lastData: JSONObject? = null
         fun render(data: JSONObject, preview: Boolean) {
@@ -451,26 +473,47 @@ internal class PostgresWorkspace(
             val keyboard = activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
             keyboard.hideSoftInputFromWindow(editor.windowToken,0)
             lastData = data
-            results.scrollTo(0,0)
+            if (preview) previewColumns = columns
             val first = if (preview) 0 else sqlPage * 50
             if (columns.length() > 0) {
-                val table = TableLayout(activity)
+                val table = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                val header = LinearLayout(activity)
+                val frozen = mutableListOf<TextView>()
+                val widths = IntArray(columns.length()) { index ->
+                    var count = columns.getJSONObject(index).optString("name").length
+                    for (i in first until minOf(rows.length(), first + 50)) {
+                        count = maxOf(count, rows.getJSONArray(i).optString(index).length)
+                    }
+                    dp((count.coerceAtMost(24) * 10 + 22).coerceIn(84, 240))
+                }
                 val locators = data.optJSONArray("locators")
                 fun row(values: List<String>, rowIndex: Int? = null) {
-                    table.addView(TableRow(activity).apply {
+                    val line = if (rowIndex == null) header else LinearLayout(activity)
+                    if (rowIndex != null) table.addView(line)
+                    line.apply {
                         addView(text(if (rowIndex == null) "#" else ((if (preview) offset else 0) + rowIndex + 1).toString()).apply {
-                            setPadding(dp(6),dp(5),dp(6),dp(5))
+                            width = dp(48)
+                            height = dp(44)
+                            gravity = android.view.Gravity.CENTER
+                            setTextColor(muted)
                             setBackgroundColor(0x16888888)
                         })
                         values.forEachIndexed { column, value -> addView(text(value).apply {
                             setTextIsSelectable(false)
-                            maxWidth = dp(240)
-                            minWidth = dp(48)
+                            width = widths[column]
+                            height = dp(44)
+                            gravity = android.view.Gravity.CENTER_VERTICAL
                             maxLines = 1
-                            setBackgroundColor(if (rowIndex == null) 0x22888888 else if (rowIndex % 2 == 0) 0x0F888888 else 0)
-                            setTextColor(editor.currentTextColor)
+                            val color = if (rowIndex == null) surface else canvasColor
+                            setBackgroundColor(color)
+                            if (column == 0) {
+                                frozen.add(this)
+                                translationZ = dp(1).toFloat()
+                                typeface = android.graphics.Typeface.MONOSPACE
+                            }
+                            setTextColor(if (rowIndex == null) muted else if (column == 0) accent else editor.currentTextColor)
                             ellipsize = android.text.TextUtils.TruncateAt.END
-                            setPadding(dp(8), dp(5), dp(8), dp(5))
+                            setPadding(dp(10), 0, dp(10), 0)
                             if (rowIndex == null) setTypeface(null, android.graphics.Typeface.BOLD)
                             else setOnLongClickListener {
                                 if (busy) return@setOnLongClickListener true
@@ -487,6 +530,7 @@ internal class PostgresWorkspace(
                                     val detail = op("pg_preview",handle).put("schema",objectName.getString("schema"))
                                         .put("table",objectName.getString("table")).put("detail_column",name).put("locator",locator)
                                     busy = true
+                                    operationId++
                                     refreshControls()
                                     run({ core(detail) }) { reply ->
                                         busy = false
@@ -502,16 +546,33 @@ internal class PostgresWorkspace(
                                 true
                             }
                         }) }
-                    })
+                    }
+                    if (rowIndex != null) table.addView(View(activity).apply { setBackgroundColor(0x24888888) }, -1, dp(1))
                 }
                 row((0 until columns.length()).map { columns.getJSONObject(it).optString("name") })
                 for (index in first until minOf(rows.length(), first + 50)) {
                     val values = rows.getJSONArray(index)
                     row((0 until values.length()).map { if (values.isNull(it)) "NULL" else values.optString(it) }, index)
                 }
-                resultView.addView(HorizontalScrollView(activity).apply { addView(table) })
+                val grid = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(header)
+                    addView(scroll(table), LinearLayout.LayoutParams(-1,0,1f))
+                }
+                resultView.addView(HorizontalScrollView(activity).apply {
+                    addView(grid, FrameLayout.LayoutParams(-2,-1))
+                    setOnScrollChangeListener { _, x, _, _, _ ->
+                        val shift = (x - dp(48)).coerceAtLeast(0).toFloat()
+                        frozen.forEach { it.translationX = if (width > widths[0] + dp(100)) shift else 0f }
+                    }
+                }, LinearLayout.LayoutParams(-1,0,1f))
             }
-            status.text = if (columns.length() == 0) L("影响 {0} 行", data.optInt("affected")) else L("{0} 行", rows.length())
+            val returnsRows = columns.length() > 0 || data.optBoolean("row_result")
+            if (returnsRows && rows.length() == 0 && !data.optBoolean("limited")) {
+                resultView.addView(text(L("没有结果")).apply { gravity = android.view.Gravity.CENTER; setTextColor(muted) },
+                    LinearLayout.LayoutParams(-1,0,1f))
+            }
+            status.text = if (!returnsRows) L("影响 {0} 行", data.optInt("affected")) else L("{0} 行", rows.length())
             if (preview) {
                 val range = if (rows.length() == 0) "0" else "${offset + 1}–${offset + rows.length()}"
                 status.append(" · $range · " + L("预览值可能已截断"))
@@ -525,6 +586,7 @@ internal class PostgresWorkspace(
         fun operation(request: JSONObject, keepResults: Boolean = false, completed: (JSONObject) -> Unit) {
             if (busy) return
             busy = true
+            operationId++
             val previousStatus = status.text.toString()
             if (!keepResults) {
                 sqlPage = 0
@@ -532,7 +594,8 @@ internal class PostgresWorkspace(
                 rows = JSONArray()
                 columns = JSONArray()
                 resultView.removeAllViews()
-                previewAvailable = false
+                previewAvailable = request.optString("op") == "pg_preview"
+                showResults = resultMode != "SQL"
             }
             refreshControls()
             status.text = L("正在执行")
@@ -554,7 +617,8 @@ internal class PostgresWorkspace(
             .put("filter_column", filterColumn).put("filter_value", filterValue)
         fun preview() {
             val objectName = selected ?: return
-            context.text = "${objectName.optString("schema")}.${objectName.optString("table")} · ${L("数据")}"
+            resultMode = "数据"
+            context.text = "${objectName.optString("schema")}.${objectName.optString("table")}"
             operation(previewRequest(objectName)) { render(it, true) }
         }
         fun action(title: String, click: () -> Unit) = Button(activity).apply {
@@ -563,7 +627,7 @@ internal class PostgresWorkspace(
             controls.add(this)
         }
         fun toolbar(vararg buttons: Button): LinearLayout {
-            val strip = LinearLayout(activity)
+            val strip = LinearLayout(activity).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
             buttons.forEach { button ->
                 button.isAllCaps = false
                 button.minWidth = 0
@@ -574,14 +638,23 @@ internal class PostgresWorkspace(
                 button.ellipsize = android.text.TextUtils.TruncateAt.END
                 button.background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(0x22999999),rounded(surface),null)
-                strip.addView(button, LinearLayout.LayoutParams(0,dp(48),1f).apply { setMargins(dp(2),dp(3),dp(2),dp(3)) })
+                strip.addView(button, LinearLayout.LayoutParams(0,dp(if (compact) 44 else 48),1f).apply { setMargins(dp(2),0,dp(2),0) })
             }
-            body.addView(strip)
+            strip.setBackgroundColor(surface)
             return strip
         }
-        val stop = Button(activity).apply {
-            text = L("停止")
-            setOnClickListener { if (busy && !closed) control.execute { runCatching { core(op("pg_cancel", handle)) } } }
+        fun stop() {
+            if (!busy || closed) return
+            val current = operationId
+            status.text = L("正在请求取消")
+            control.execute {
+                runCatching { core(op("pg_cancel", handle)) }.onFailure { error ->
+                    activity.runOnUiThread {
+                        if (dialog.isShowing && busy && operationId == current)
+                            status.text = L("取消失败") + " · " + errorMessage(error)
+                    }
+                }
+            }
         }
         fun runSql(all: Boolean) {
             val source = editor.text.toString()
@@ -590,25 +663,48 @@ internal class PostgresWorkspace(
                 status.text = if (source.isBlank()) L("请输入 SQL") else L("请选择 SQL，或点击运行全部")
                 return
             }
-            context.text = "SQL"
-            selected = null; nextPage = false
-            operation(op("pg_query", handle).put("sql", query)) { render(it, false) }
+            fun executeQuery() {
+                resultMode = "SQL"
+                context.text = L("查询结果")
+                nextPage = false
+                operation(op("pg_query", handle).put("sql", query)) { render(it, false) }
+            }
+            val confirm = try { writable && core(op("pg_review").put("sql",query)).optBoolean("confirm",true) }
+                catch (error: Exception) { status.text = errorMessage(error); return }
+            if (!confirm) executeQuery()
+            else {
+                val scope = when {
+                    all -> L("运行全部")
+                    editor.hasSelection() -> L("选中语句")
+                    else -> L("当前语句")
+                }
+                AlertDialog.Builder(activity).setTitle(L("确认执行 SQL？"))
+                    .setMessage(listOf(heading.text,scope,L("此操作可能更改数据，执行后无法保证撤销。")).joinToString("\n"))
+                    .setNegativeButton(L("取消"),null)
+                    .setPositiveButton(L("确认执行")) { _, _ -> if (dialog.isShowing && !busy) executeQuery() }.show()
+            }
         }
         val runAll = action(L("运行全部")) { runSql(true) }
-        val runBar = toolbar(action(L("运行 SQL")) { runSql(false) }, runAll, stop, action(L("数据库对象")) {
+        val execute = Button(activity).apply { setOnClickListener { if (busy) stop() else runSql(false) } }
+        fun objects(open: () -> Unit = { preview() }) {
             operation(op("pg_objects", handle), keepResults = true) { data ->
                 val objects = data.optJSONArray("rows") ?: JSONArray()
                 val list = (0 until objects.length()).map { objects.getJSONArray(it) }
                 val search = EditText(activity).apply { hint = L("搜索表或视图"); isSingleLine = true }
                 val container = form()
                 container.addView(search)
+                if (data.optBoolean("limited")) container.addView(text(L("对象列表已达到上限")))
+                val empty = text(L("没有可用的表或视图")).apply { gravity = android.view.Gravity.CENTER }
+                container.addView(empty)
                 val options = ListView(activity)
+                options.emptyView = empty
                 container.addView(options, LinearLayout.LayoutParams(-1, dp(360)))
                 var visible = list
                 val adapter = ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1)
                 options.adapter = adapter
                 fun filter(value: String) {
                     visible = list.filter { "${it.optString(0)}.${it.optString(1)}".contains(value, ignoreCase = true) }
+                    empty.text = if (value.isBlank()) L("没有可用的表或视图") else L("没有匹配的表或视图")
                     adapter.clear()
                     adapter.addAll(visible.map { "${it.optString(0)}.${it.optString(1)}" })
                 }
@@ -626,12 +722,13 @@ internal class PostgresWorkspace(
                     offset = 0
                     sortColumn = ""; descending = false
                     filterColumn = ""; filterValue = ""
+                    previewColumns = JSONArray()
                     picker.dismiss()
-                    preview()
+                    open()
                 }
                 picker.show()
             }
-        })
+        }
         fun changePage(direction:Int) {
             if (previewAvailable) {
                 offset += direction * 20
@@ -646,7 +743,7 @@ internal class PostgresWorkspace(
         val next = action("›") { changePage(1) }
         val filter = action(L("筛选")) {
             if (previewAvailable) {
-                val options = listOf("") + (0 until columns.length()).map { columns.getJSONObject(it).getString("name") }
+                val options = listOf("") + (0 until previewColumns.length()).map { previewColumns.getJSONObject(it).getString("name") }
                 val panel = form()
                 fun picker(title: String, current: String): Spinner {
                     panel.addView(text(title))
@@ -661,7 +758,7 @@ internal class PostgresWorkspace(
                 val reverse = CheckBox(activity).apply { text = L("降序"); isChecked = descending; panel.addView(this) }
                 val filterBy = picker(L("筛选"), filterColumn)
                 val value = EditText(activity).apply { hint = L("筛选值"); setText(filterValue); panel.addView(this) }
-                AlertDialog.Builder(activity).setTitle(L("筛选")).setView(panel).setNegativeButton(L("取消"),null)
+                AlertDialog.Builder(activity).setTitle(L("筛选")).setView(scroll(panel)).setNegativeButton(L("取消"),null)
                     .setNeutralButton(L("清除")) { _, _ ->
                         sortColumn = ""; descending = false; filterColumn = ""; filterValue = ""; offset = 0
                         preview()
@@ -684,7 +781,8 @@ internal class PostgresWorkspace(
             }
             val schema = literal(objectName.getString("schema"))
             val table = literal(objectName.getString("table"))
-            context.text = "${objectName.optString("schema")}.${objectName.optString("table")} · ${L(if (indexes) "索引" else "结构")}"
+            resultMode = if (indexes) "索引" else "结构"
+            context.text = "${objectName.optString("schema")}.${objectName.optString("table")}"
             val sql = if (indexes) {
                 "SELECT indexname, indexdef FROM pg_catalog.pg_indexes WHERE schemaname = $schema AND tablename = $table ORDER BY indexname"
             } else {
@@ -701,10 +799,8 @@ internal class PostgresWorkspace(
                 append((0 until row.length()).joinToString(separator) { if (row.isNull(it)) "" else escape(row.optString(it)) })
             }
         }
-        val refresh = action(L("刷新")) { preview() }
-        val structure = action(L("结构")) { objectMetadata(false) }
-        val indexes = action(L("索引")) { objectMetadata(true) }
-        val copy = action(L("复制结果及表头")) {
+        val refresh = action(L("刷新")) { if (resultMode == "数据") preview() else objectMetadata(resultMode == "索引") }
+        fun copyResults() {
             if (columns.length() > 0) {
                 val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 val clip = android.content.ClipData.newPlainText("PostgreSQL", delimited("\t") { it })
@@ -714,7 +810,7 @@ internal class PostgresWorkspace(
                 clipboard.setPrimaryClip(clip)
             }
         }
-        val export = action(L("导出 CSV")) {
+        fun exportResults() {
             if (columns.length() > 0) {
                 val csv = delimited(",") { value -> "\"" + value.replace("\"", "\"\"") + "\"" }
                 val create = {
@@ -723,61 +819,107 @@ internal class PostgresWorkspace(
                         .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("text/csv")
                         .putExtra(android.content.Intent.EXTRA_TITLE, if (previewAvailable) "postgres-preview.csv" else "postgres-result.csv"), 42)
                 }
-                if (previewAvailable) AlertDialog.Builder(activity)
-                    .setMessage(L("仅导出当前页。长文本可能已截断，二进制字段显示字节数。"))
+                if (previewAvailable || lastData?.optBoolean("limited") == true || lastData?.optBoolean("mixed") == true)
+                    AlertDialog.Builder(activity)
+                    .setMessage(if (previewAvailable) L("仅导出当前页。长文本可能已截断，二进制字段显示字节数。")
+                        else L("仅导出已显示的结果。") + " " + L("{0} 行", rows.length()))
                     .setNegativeButton(L("取消"),null).setPositiveButton(L("导出 CSV")) { _, _ -> create() }.show()
                 else create()
             }
         }
-        val execute = runBar.getChildAt(0) as Button
-        execute.backgroundTintList = android.content.res.ColorStateList.valueOf(accent)
-        execute.setTextColor(if (light) android.graphics.Color.WHITE else android.graphics.Color.BLACK)
-        val objectBar = toolbar(refresh, filter, structure, indexes)
+        val objectButton = action(L("数据库对象")) { objects() }
+        val connection = action(L("编辑连接…")) {
+            try {
+                val current = connections().firstOrNull { it.optString("id") == profile.optString("id") }
+                edit(current ?: JSONObject(profile.toString()).apply { remove("password") })
+            } catch (error: Exception) { status.text = errorMessage(error) }
+        }
+        fun browse(mode: String) {
+            fun load() { if (mode == "数据") preview() else objectMetadata(mode == "索引") }
+            if (selected == null) objects { load() } else load()
+        }
+        val modes = listOf("数据","结构","索引","SQL")
+        val tabs = modes.map { name ->
+            action(L(name)) {
+                if (name == "SQL") {
+                    showResults = false
+                    refreshControls()
+                } else browse(name)
+            }
+        }
+        val tabBar = toolbar(*tabs.toTypedArray())
+        body.addView(tabBar)
+        val returnResults = action(L("查询结果")) { showResults = true; refreshControls() }
+        val runBar = toolbar(execute,runAll,returnResults)
+        body.addView(runBar)
+        val stopResult = Button(activity).apply { text = L("停止"); setOnClickListener { stop() } }
+        val share = Button(activity).apply { text = "⋯" }
+        share.contentDescription = L("复制结果及表头") + " / " + L("导出 CSV")
+        share.setOnClickListener {
+            PopupMenu(activity,share).apply {
+                menu.add(L("复制结果及表头")).setOnMenuItemClickListener { copyResults(); true }
+                menu.add(L("导出 CSV")).setOnMenuItemClickListener { exportResults(); true }
+            }.show()
+        }
+        val tools = toolbar(filter,refresh,share,stopResult)
+        share.layoutParams = LinearLayout.LayoutParams(dp(46),dp(44))
+        share.textSize = 21f
+        tools.addView(context,0,LinearLayout.LayoutParams(0,-2,1.8f).apply { gravity = android.view.Gravity.CENTER_VERTICAL })
+        body.addView(tools)
         body.addView(editor,LinearLayout.LayoutParams(-1,0,1f))
-        body.addView(status)
-        body.addView(results, LinearLayout.LayoutParams(-1,0,1f))
-        val footer = toolbar(previous, next, copy, export)
+        body.addView(results,LinearLayout.LayoutParams(-1,0,1f))
+        val footer = toolbar(previous,next)
+        footer.addView(status,1,LinearLayout.LayoutParams(0,-2,1f))
+        body.addView(footer)
         for (button in listOf(previous,next)) {
-            button.layoutParams = LinearLayout.LayoutParams(dp(44),dp(48)).apply { setMargins(dp(2),dp(3),dp(2),dp(3)) }
+            button.layoutParams = LinearLayout.LayoutParams(dp(46),dp(48))
+            button.textSize = 21f
         }
         previous.contentDescription = L("上一页")
         next.contentDescription = L("下一页")
-        val sqlTab = Button(activity).apply { text = "SQL" }
-        val resultsTab = Button(activity).apply { text = L("查询结果") }
-        val tabs = toolbar(sqlTab,resultsTab)
-        tabs.background = rounded(0x15888888)
-        sqlTab.setOnClickListener { showResults = false; refreshControls() }
-        resultsTab.setOnClickListener { showResults = true; refreshControls() }
+        heading.setOnClickListener { if (!busy) connection.performClick() }
+        heading.minimumHeight = dp(44)
+        heading.gravity = android.view.Gravity.CENTER_VERTICAL
+        val navigation = toolbar(objectButton,connection)
+        body.addView(navigation)
         refreshControls = {
-            editor.visibility = if (showResults) View.GONE else View.VISIBLE
-            results.visibility = if (showResults) View.VISIBLE else View.GONE
-            context.visibility = if (showResults) View.VISIBLE else View.GONE
-            execute.visibility = if (showResults) View.GONE else View.VISIBLE
-            runAll.visibility = if (showResults || busy) View.GONE else View.VISIBLE
-            stop.visibility = if (busy) View.VISIBLE else View.GONE
-            resultsTab.isEnabled = lastData != null
-            for (tab in listOf(sqlTab,resultsTab)) {
-                val current = (tab === resultsTab) == showResults
-                tab.background = rounded(if (current) surface else android.graphics.Color.TRANSPARENT)
-                tab.setTypeface(null,if (current) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-                if (tab.isEnabled) tab.setTextColor(if (current) accent else editor.currentTextColor)
-            }
+            fun visible(yes: Boolean) = if (yes) View.VISIBLE else View.GONE
+            editor.visibility = visible(!showResults)
+            results.visibility = visible(showResults)
+            runBar.visibility = visible(!showResults)
+            tools.visibility = visible(showResults)
+            execute.text = if (busy) L("停止") else L("运行 SQL")
+            execute.background = rounded(if (busy) surface else accent)
+            execute.setTextColor(if (busy) accent else canvasColor)
             controls.forEach { it.isEnabled = !busy }
-            objectBar.visibility = if (!showResults || selected == null) View.GONE else View.VISIBLE
-            footer.visibility = if (showResults && columns.length() > 0) View.VISIBLE else View.GONE
-            val paging = previewAvailable || rows.length() > 50
-            previous.visibility = if (paging) View.VISIBLE else View.GONE
+            returnResults.isEnabled = !busy && lastData != null
+            val active = if (!showResults) "SQL" else resultMode
+            tabs.forEachIndexed { index, button ->
+                val current = modes[index] == active
+                button.background = android.graphics.drawable.LayerDrawable(arrayOf(
+                    android.graphics.drawable.ColorDrawable(if (current) accent else surface),
+                    android.graphics.drawable.ColorDrawable(canvasColor)
+                )).apply { setLayerInset(1,0,0,0,if (current) dp(2) else 0) }
+                button.setTextColor(if (current) accent else muted)
+                button.isSelected = current
+            }
+            filter.visibility = visible(resultMode == "数据" && !busy)
+            filter.isEnabled = !busy && previewColumns.length() > 0
+            filter.text = L("筛选") + if (filterColumn.isNotEmpty() || sortColumn.isNotEmpty()) " •" else ""
+            refresh.visibility = visible(resultMode != "SQL" && !busy)
+            stopResult.visibility = visible(busy)
+
+            navigation.visibility = visible(showResults || body.height == 0 || body.height >= dp(310))
+            val paging = showResults && columns.length() > 0 && (previewAvailable || rows.length() > 50)
+            previous.visibility = visible(paging)
             next.visibility = previous.visibility
-            refresh.text = if (previewAvailable) L("刷新") else L("数据")
-            stop.isEnabled = busy
             previous.isEnabled = !busy && (if (previewAvailable) offset >= 20 else sqlPage > 0)
             next.isEnabled = !busy && nextPage && lastData != null
-            refresh.isEnabled = !busy && selected != null
-            filter.isEnabled = !busy && previewAvailable
-            structure.isEnabled = !busy && selected != null
-            indexes.isEnabled = !busy && selected != null
-            copy.isEnabled = !busy && columns.length() > 0
-            export.isEnabled = copy.isEnabled
+            share.visibility = visible(!busy && columns.length() > 0)
+        }
+        body.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val hide = !showResults && bottom - top < dp(310)
+            navigation.visibility = if (hide) View.GONE else View.VISIBLE
         }
         dialog.setOnDismissListener {
             editor.text.clear()

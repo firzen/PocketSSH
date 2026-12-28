@@ -49,7 +49,7 @@ fn dispatch(request: &str) -> Result<Value, String> {
     }
     match op {
         #[cfg(feature = "database")]
-        "pg_prepare" | "pg_stage" | "pg_abort" | "pg_open" | "pg_query" | "pg_objects"
+        "pg_review" | "pg_prepare" | "pg_stage" | "pg_abort" | "pg_open" | "pg_query" | "pg_objects"
         | "pg_preview" | "pg_close" | "pg_cancel" => database::dispatch(op, &value),
         "vault_encrypt" | "vault_decrypt" => {
             use base64::{engine::general_purpose::STANDARD, Engine};

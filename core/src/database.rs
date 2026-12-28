@@ -54,9 +54,159 @@ fn openings() -> &'static Mutex<HashMap<u64, Arc<Opening>>> {
     OPENINGS.get_or_init(Default::default)
 }
 
+// UI hints only. PostgreSQL privileges remain the authority for writes.
+// Unknown commands and batches require confirmation on writable connections.
+fn review_sql(sql: &str) -> (bool, bool) {
+    let mut rest = sql.trim();
+    let mut depth = 0usize;
+    let mut command = None;
+    let mut confirm = false;
+    let mut cte = false;
+    let mut ended = false;
+    while !rest.is_empty() {
+        let bytes = rest.as_bytes();
+        if rest.starts_with("--") {
+            rest = rest.split_once(['\n', '\r']).map_or("", |(_, tail)| tail);
+        } else if rest.starts_with("/*") {
+            let mut level = 1;
+            rest = &rest[2..];
+            while level > 0 {
+                let Some(i) = rest.find(['*', '/']) else {
+                    return (true, false);
+                };
+                rest = &rest[i..];
+                if rest.starts_with("/*") {
+                    level += 1;
+                    rest = &rest[2..];
+                } else if rest.starts_with("*/") {
+                    level -= 1;
+                    rest = &rest[2..];
+                } else {
+                    rest = &rest[1..];
+                }
+            }
+        } else if bytes[0] == b';' {
+            ended = command.is_some();
+            rest = &rest[1..];
+        } else {
+            if ended {
+                confirm = true;
+            }
+            match bytes[0] {
+                b'(' => {
+                    depth += 1;
+                    rest = &rest[1..];
+                }
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    rest = &rest[1..];
+                }
+                b'\'' | b'"' => {
+                    let quote = bytes[0] as char;
+                    rest = &rest[1..];
+                    loop {
+                        let Some(i) = rest.find(quote) else {
+                            return (true, false);
+                        };
+                        if rest[..i].contains('\\') {
+                            confirm = true;
+                        }
+                        rest = &rest[i + 1..];
+                        if !rest.starts_with(quote) {
+                            break;
+                        }
+                        rest = &rest[1..];
+                    }
+                }
+                b'$' => {
+                    confirm = true;
+                    rest = &rest[1..];
+                }
+                b if b.is_ascii_alphabetic() || b == b'_' => {
+                    let n = bytes
+                        .iter()
+                        .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
+                        .count();
+                    let word = rest[..n].to_ascii_uppercase();
+                    rest = &rest[n..];
+                    if matches!(
+                        word.as_str(),
+                        "INSERT"
+                            | "UPDATE"
+                            | "DELETE"
+                            | "MERGE"
+                            | "INTO"
+                            | "DROP"
+                            | "TRUNCATE"
+                            | "ALTER"
+                            | "CREATE"
+                            | "COPY"
+                            | "CALL"
+                            | "DO"
+                            | "COMMIT"
+                            | "GRANT"
+                            | "REVOKE"
+                    ) {
+                        confirm = true;
+                    }
+                    if command.is_none() && word == "WITH" {
+                        cte = true;
+                    }
+                    if command.is_none()
+                        && !ended
+                        && (depth == 0 || !cte)
+                        && (!cte
+                            || matches!(
+                                word.as_str(),
+                                "SELECT"
+                                    | "INSERT"
+                                    | "UPDATE"
+                                    | "DELETE"
+                                    | "MERGE"
+                                    | "TABLE"
+                                    | "VALUES"
+                            ))
+                    {
+                        command = Some(word);
+                    }
+                }
+                _ => rest = &rest[rest.chars().next().unwrap().len_utf8()..],
+            }
+        }
+        rest = rest.trim_start();
+    }
+    let rows = matches!(
+        command.as_deref(),
+        Some("SELECT" | "TABLE" | "VALUES" | "SHOW" | "EXPLAIN")
+    );
+    (confirm || !rows, rows)
+}
+
+#[test]
+fn review_statements() {
+    for s in [
+        "SELECT 1; DROP TABLE t",
+        "TRUNCATE t",
+        "DELETE FROM t",
+        "update t set i=2",
+        "WITH a AS (DELETE FROM t RETURNING *) SELECT * FROM a",
+        "DO $$ BEGIN END $$",
+    ] {
+        assert!(review_sql(s).0);
+    }
+    for s in [
+        "SELECT 'DROP; TABLE'; -- fine",
+        "/* a /* b */ c */ SELECT 1 WHERE false",
+        "WITH a AS (SELECT 1) SELECT * FROM a",
+    ] {
+        assert_eq!(review_sql(s), (false, true));
+    }
+}
+
 pub fn dispatch(op: &str, request: &Value) -> Result<Value, String> {
     let id = request["id"].as_u64().unwrap_or_default();
     match op {
+        "pg_review" => Ok(json!({"confirm": review_sql(request["sql"].as_str().unwrap_or("")).0})),
         "pg_prepare" => {
             let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
             openings().lock().unwrap().insert(ticket, Arc::default());
@@ -558,7 +708,10 @@ async fn query(
             rows.push(values);
         }
     }
-    Ok(json!({"columns":columns,"rows":rows,"affected":affected,"limited":limited,"mixed":mixed}))
+    let row_result = !columns.is_empty() || (affected == 0 && review_sql(sql).1);
+    Ok(
+        json!({"row_result":row_result,"columns":columns,"rows":rows,"affected":affected,"limited":limited,"mixed":mixed}),
+    )
 }
 
 #[cfg(test)]
@@ -653,6 +806,11 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(readonly, "PostgreSQL SQLSTATE 25006");
+        assert_eq!(
+            dispatch("pg_query", &json!({"id":id,"sql":"SELECT 1 WHERE false"})).unwrap()
+                ["row_result"],
+            true
+        );
         let writer = dispatch("pg_open",&json!({
             "host":"127.0.0.1","port":port,"user":"p0","database":"postgres","tls":"disable","writable":true
         })).unwrap()["id"].as_u64().unwrap();
@@ -664,6 +822,14 @@ mod tests {
             }),
         )
         .unwrap();
+        assert_eq!(
+            dispatch(
+                "pg_query",
+                &json!({"id":writer,"sql":"UPDATE preview_test SET id=1 WHERE false"})
+            )
+            .unwrap()["row_result"],
+            false
+        );
         let preview = dispatch("pg_preview",&json!({
             "id":id,"schema":"public","table":"preview_test","filter_column":"id","filter_value":"1"
         })).unwrap();
@@ -677,17 +843,32 @@ mod tests {
              CREATE TABLE preview_no_key (payload text);
              INSERT INTO preview_no_key VALUES ('plain');"
         })).unwrap();
-        let composite = dispatch("pg_preview", &json!({
-            "id":id,"schema":"public","table":"preview_composite"
-        })).unwrap();
-        assert_eq!(composite["rows"], json!([["1","1","start"],["2","1","first"],["1","2","last"]]));
-        let no_key = dispatch("pg_preview", &json!({
-            "id":id,"schema":"public","table":"preview_no_key"
-        })).unwrap();
+        let composite = dispatch(
+            "pg_preview",
+            &json!({
+                "id":id,"schema":"public","table":"preview_composite"
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            composite["rows"],
+            json!([["1", "1", "start"], ["2", "1", "first"], ["1", "2", "last"]])
+        );
+        let no_key = dispatch(
+            "pg_preview",
+            &json!({
+                "id":id,"schema":"public","table":"preview_no_key"
+            }),
+        )
+        .unwrap();
         assert_eq!(no_key["rows"], json!([["plain"]]));
-        dispatch("pg_query", &json!({"id":writer,"sql":
-            "DROP TABLE preview_composite, preview_no_key"
-        })).unwrap();
+        dispatch(
+            "pg_query",
+            &json!({"id":writer,"sql":
+                "DROP TABLE preview_composite, preview_no_key"
+            }),
+        )
+        .unwrap();
         dispatch(
             "pg_query",
             &json!({"id":writer,"sql":"DROP TABLE preview_test"}),
