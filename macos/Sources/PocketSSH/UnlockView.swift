@@ -12,7 +12,7 @@ struct UnlockedWorkspace: View {
         Group {
             if unlocked { Workspace() }
             else if checked { UnlockView(initialError:error) { unlocked = true } }
-            else { ProgressView(L("正在解锁本机资料…")) }
+            else { DelayedProgress(L("正在解锁本机资料…")) }
         }
         .frame(minWidth:900,minHeight:600)
         .background(MainWindowSize())
@@ -87,7 +87,7 @@ struct UnlockView: View {
                 HStack {
                     Button(L("退出")) { NSApplication.shared.terminate(nil) }.buttonStyle(AccentButton(primary:false))
                     Spacer()
-                    if busy { ProgressView().controlSize(.small) }
+                    if busy { DelayedProgress().controlSize(.small) }
                     Button(existing ? L("解锁") : L("创建并解锁"),action:submit)
                         .buttonStyle(AccentButton()).keyboardShortcut(.defaultAction)
                 }

@@ -33,7 +33,7 @@ import AppKit
         }.value
         guard let access=credentials["access_token"] as? String, let refresh=credentials["refresh_token"] as? String, !refresh.isEmpty else { throw CoreFailure(message:L("OneDrive 未返回续期授权，请重新登录")) }
         progress=L("授权验证完成，正在连接 OneDrive 应用目录…")
-        let test = try await Task.detached(priority:.utility) { try Core.call(["op":"onedrive_test","access_token":access]) }.value
+        let test = try await Task.detached(priority:.utility) { try Core.call(["op":"onedrive_test","workspaceVersion":4,"access_token":access]) }.value
         guard let target=test["target"] as? String else { throw CoreFailure(message:L("OneDrive 应用目录无效")) }
         var saved=credentials; saved["target"]=target
         try Vault.store.save(JSONSerialization.data(withJSONObject:saved),account:"onedrive-auth.v1")
@@ -58,7 +58,7 @@ struct OneDriveSheet: View {
             do {
                 try await autoSync.performOneDrive(password:password,remember:rememberPassword,test:test,rebuild:rebuild)
                 if !test,let data=try Vault.read("hosts.v1") { workspace.hosts=try JSONDecoder().decode([Host].self,from:data) }
-                status = test ? L("连接成功；上传权限将在完整同步时验证。") : L("加密同步完成，已启用启动和退出自动同步。")
+                status = test ? L("连接成功；上传权限将在完整同步时验证。") : L("工作区同步完成，启动、修改和退出时自动同步。")
             } catch {
                 status=error.localizedDescription
                 if !test && !rebuild,let failure=error as? CoreFailure,failure.rebuildSuggested {showRebuild=true}
@@ -81,7 +81,7 @@ struct OneDriveSheet: View {
             }
             Divider()
             HStack {
-                if busy { ProgressView().controlSize(.small) }
+                if busy { DelayedProgress().controlSize(.small) }
                 Button(signedIn ? L("切换账号") : L("登录 OneDrive")) {
                     Task {
                         do { try await login.login();signedIn=true;status=L("登录成功，请手动同步以启用此账号的自动同步。") }
@@ -94,6 +94,7 @@ struct OneDriveSheet: View {
                             var updates=["onedrive-auth.v1":Data("{}".utf8),"onedrive-auto.v1":Data("{}".utf8)]
                             if let data=try Vault.read("sync-provider.v1"),String(data:data,encoding:.utf8)=="onedrive" {updates["sync-provider.v1"]=Data("none".utf8)}
                             try Vault.store.commit(updates)
+                            if updates["sync-provider.v1"] != nil { autoSync.disconnected() }
                             signedIn=false;status=L("已断开，本机与云端资料保留。")
                         } catch {status=error.localizedDescription}
                     }.disabled(busy)

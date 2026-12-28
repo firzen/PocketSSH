@@ -3,12 +3,12 @@ using System.Windows.Controls;
 namespace PocketSSH;
 internal sealed class HostEditor : Window
 {
-    public Host? Result { get; private set; }
-    public HostEditor(Window owner, Host? host = null)
+    public HostEditor(Window owner, Host? host, Action<Host> persist)
     {
+        Background = owner.Background; Foreground = owner.Foreground;
         Owner = owner; Title = host is null ? "新增主机" : "编辑主机"; Width = 440; Height = 670;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        var panel = new StackPanel { Margin = new Thickness(24) }; panel.Children.Add(new TextBlock { Text = Title, FontSize = 23, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,0,0,8) }); panel.Children.Add(new TextBlock { Text = "SSH 连接资料", Foreground = System.Windows.Media.Brushes.Gray, Margin = new Thickness(0,0,0,20) }); Content = new ScrollViewer { Content = panel };
+        var panel = new StackPanel { Margin = new Thickness(24) }; panel.Children.Add(new TextBlock { Text = Title, FontSize = 23, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,0,0,8) }); panel.Children.Add(new TextBlock { Text = "SSH 连接资料", Foreground = (System.Windows.Media.Brush)FindResource("Secondary"), Margin = new Thickness(0,0,0,20) }); Content = new ScrollViewer { Content = panel };
         TextBox Field(string label, string value)
         {
             panel.Children.Add(new TextBlock { Text = label }); var box = new TextBox { Text = value }; panel.Children.Add(box); return box;
@@ -28,7 +28,16 @@ internal sealed class HostEditor : Window
         save.Click += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrWhiteSpace(address.Text) || string.IsNullOrWhiteSpace(user.Text) || !int.TryParse(port.Text, out int number) || number is < 1 or > 65535) { MessageBox.Show(this, "请输入名称、地址、用户名和有效端口"); return; }
-            Result = new(name.Text.Trim(), address.Text.Trim(), user.Text.Trim(), number, group.Text.Trim(), new(password.Password, pem, passphrase.Password)); DialogResult = true;
+            try
+            {
+                persist(new Host(name.Text.Trim(), address.Text.Trim(), user.Text.Trim(), number, group.Text.Trim(), new(password.Password, pem, passphrase.Password)));
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "保存失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+            DialogResult = true;
         };
     }
 }

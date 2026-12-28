@@ -28,6 +28,11 @@ private func require(_ value: Bool, _ message: String) throws {
         try require(anchor.handle(event("\t",[.control,.shift],keyCode:48)),"Ctrl+Shift+Tab was not handled")
         try require(steps == [1,-1],"Tab navigation direction was incorrect")
         try require(!anchor.handle(event("\t",[],keyCode:48)),"Plain Tab was intercepted")
+        var searches = 0
+        anchor.focusSearch = { searches += 1 }
+        try require(anchor.handle(event("k",.command,keyCode:40)) && searches == 1,"Cmd+K did not focus search")
+        try require(!anchor.handle(event("K",[.command,.shift],keyCode:40)),"Link shortcut intercepted")
+        try require(!anchor.handle(event("k",[],keyCode:40)),"Typing K was intercepted")
         var sessions = 2
         anchor.closeSession = {
             if sessions == 0 { return false }
@@ -45,6 +50,7 @@ private func require(_ value: Bool, _ message: String) throws {
         try require(!anchor.handle(event("w",[])),"Plain W was intercepted")
         try require(!anchor.handle(event("q")),"Another command was intercepted")
         window.testSheet = NSWindow(contentRect:.zero,styleMask:[],backing:.buffered,defer:false)
+        try require(!anchor.handle(event("k",.command,keyCode:40)) && searches == 1,"Sheet search shortcut was intercepted")
         try require(!anchor.handle(event()),"Sheet shortcut was intercepted")
         try require(!anchor.handle(event("\t",.control,keyCode:48)),"Sheet tab shortcut was intercepted")
         window.testSheet = nil
@@ -57,6 +63,37 @@ private func require(_ value: Bool, _ message: String) throws {
         try require(!settings.handle(event("\u{1b}",[],keyCode:53)),"Settings Escape intercepted a sheet")
         window.testSheet = nil
         settings.stopMonitoring()
+        window.contentView = anchor
+        NSApp.setActivationPolicy(.regular)
+        NSApp.finishLaunching()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+        RunLoop.main.run(until:Date().addingTimeInterval(0.35))
+        for accept in [false,true] {
+            let alert = NSAlert()
+            alert.messageText = "Session focus test"
+            var focused = false
+            let timer = Timer(timeInterval:0.25,repeats:false) { _ in
+                MainActor.assumeIsolated {
+                    let panel = alert.window
+                    focused = panel.isKeyWindow && NSApp.modalWindow === panel &&
+                        panel.firstResponder === alert.buttons[0] && panel.defaultButtonCell === alert.buttons[0].cell && !anchor.handle(event())
+                    let key = accept ? "\r" : "\u{1b}"
+                    let press = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,
+                        windowNumber:panel.windowNumber,context:nil,characters:key,
+                        charactersIgnoringModifiers:key,isARepeat:false,keyCode:accept ? 36 : 53)!
+                    NSApp.sendEvent(press)
+                }
+            }
+            let timeout = Timer(timeInterval:2,repeats:false) { _ in MainActor.assumeIsolated { NSApp.abortModal() } }
+            RunLoop.main.add(timer,forMode:.modalPanel)
+            RunLoop.main.add(timeout,forMode:.modalPanel)
+            let accepted = SessionConfirmation.run(alert,action:"Close")
+            let expired = !timeout.isValid
+            timeout.invalidate()
+            try require(focused && !expired && accepted == accept,"Session alert keyboard focus failed accept=\(accept) accepted=\(accepted) timeout=\(expired)")
+        }
+        print("PASS: SSH alert key window, Return, Escape and modal shortcut isolation")
         var reopened = 0
         MainWindowActions.reopen = { reopened += 1 }
         MainWindowActions.restoreIfNeeded(hasVisibleWindows:true)

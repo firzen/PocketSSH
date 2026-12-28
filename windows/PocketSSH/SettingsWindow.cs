@@ -22,7 +22,7 @@ public sealed class SettingsWindow : Window
         var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) }); grid.ColumnDefinitions.Add(new ColumnDefinition());
         var navigation = new StackPanel { Margin = new Thickness(16) };
         navigation.Children.Add(new TextBlock { Text = "设置", FontSize = 18, Margin = new Thickness(0,0,0,20) });
-        navigation.Children.Add(new Button { Content = "ⓘ  关于", Background = new SolidColorBrush(Color.FromRgb(34,58,56)), HorizontalContentAlignment = HorizontalAlignment.Left });
+        navigation.Children.Add(new Button { Content = "ⓘ  关于", Background = (Brush)FindResource("SelectedNavigation"), HorizontalContentAlignment = HorizontalAlignment.Left });
         grid.Children.Add(navigation);
         var body = new StackPanel { Margin = new Thickness(24) }; Grid.SetColumn(body,1); grid.Children.Add(body);
         void Text(string value, double size = 14) => body.Children.Add(new TextBlock { Text = value, FontSize = size, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,16) });

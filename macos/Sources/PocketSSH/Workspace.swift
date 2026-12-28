@@ -8,66 +8,69 @@ struct Workspace: View {
     @Environment(\.openSettings) private var openSettings
     @ObservedObject private var autoSync = AutoSync.shared
     @AppStorage("compactUI") private var compact = false
+    @AppStorage(SidebarLayout.key) private var directoryMode = true
+    @ObservedObject private var book = NoteBook.shared
+    @State private var editors: [UUID:NoteEditor] = [:]
+    @State private var notePrompt:NotePrompt?
     @State private var sidebarVisible = true
     @State private var replacement: SessionModel?
     @State private var history: SessionModel?
+    @State private var profilesReady = false
     @State private var postgresProfiles: [PostgresProfile] = []
-    @State private var postgresTabs: [PostgresSession] = []
     @State private var postgresEditor: PostgresProfile?
-    @State private var openingProfiles: Set<UUID> = []
+    @State private var openingProfiles: [UUID:PostgresOpening] = [:]
     @State private var workspaceEpoch = UUID()
-    private var currentDatabase: PostgresSession? { postgresTabs.first { $0.id == model.selected } }
+    private var currentDatabase: PostgresSession? { model.postgresTabs.first { $0.id == model.selected } }
     @State private var connecting: Host?
     @State private var query = ""
-    @State private var selectedHost: UUID?
-    @State private var collapsedGroups: Set<String> = []
+    @State private var selection:TreeTarget?
+    @State private var collapsedGroups = Set<String>()
+    @State private var searchCollapsed = Set<String>()
+    @State private var index = WorkspaceIndex()
+    @State private var showNew = false
     @FocusState private var searchFocused: Bool
     @FocusState private var treeFocused: Bool
-    private enum ConnectionRow: Identifiable {
-        case ssh(Host), postgres(PostgresProfile)
-        var id: UUID { switch self { case .ssh(let host): return host.id; case .postgres(let profile): return profile.id } }
-        var name: String { switch self { case .ssh(let host): return host.name; case .postgres(let profile): return profile.name } }
-        var group: String {
-            switch self {
-            case .ssh(let host): return host.group
-            case .postgres(let profile): return profile.group.isEmpty ? "未分组" : profile.group
-            }
-        }
-        var searchText: String {
-            switch self {
-            case .ssh(let host): return "\(host.name) \(host.address) \(host.user) \(host.group) SSH"
-            case .postgres(let profile):
-                return "\(profile.name) \(profile.host) \(profile.user) \(profile.database) \(group) PostgreSQL"
-            }
+    private var selectedHost:UUID? {
+        get { if case .item(let id) = selection { return id }; return nil }
+        nonmutating set { selection = newValue.map(TreeTarget.item) }
+    }
+    private var activeID:UUID? { currentTab?.host.id ?? currentDatabase?.profile.id ?? currentNote?.id }
+    private var connections:[WorkspaceItem] {
+        model.hosts.map(WorkspaceItem.ssh) + postgresProfiles.map(WorkspaceItem.postgres) + book.notes.map(WorkspaceItem.note)
+    }
+    private var listing:WorkspaceListing { index.listing(connections,folders:book.groups,query:query) }
+    private var collapsed:Set<String> {
+        get { query.isEmpty ? collapsedGroups : searchCollapsed }
+        nonmutating set {
+            if query.isEmpty { collapsedGroups = newValue }
+            else { searchCollapsed = newValue }
         }
     }
-    private var connections: [ConnectionRow] { model.hosts.map(ConnectionRow.ssh) + postgresProfiles.map(ConnectionRow.postgres) }
-    private var filtered: [ConnectionRow] {
-        connections.filter { query.isEmpty || $0.searchText.localizedCaseInsensitiveContains(query) }
+    private func selectActive() {
+        guard let id=activeID,let row=connections.first(where: { $0.id == id }) else { return }
+        if !query.isEmpty && listing.owners[id] == nil { query = "" }
+        selectedHost=id
+        if query.isEmpty { collapsedGroups.remove(row.group) } else { searchCollapsed.remove(row.group) }
     }
-    private var groups: [String] { Array(Set(filtered.map(\.group))).sorted() }
-    private func rows(in group: String) -> [ConnectionRow] {
-        filtered.filter { $0.group == group }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-    private func newPostgres() {
-        postgresEditor = PostgresProfile(name:"",group:"",host:"",user:"",database:"")
-    }
-    private func openConnection(_ row: ConnectionRow) {
+    private func openConnection(_ row: WorkspaceItem) {
         switch row {
+        case .note(let n): activate(n)
         case .ssh(let host): openHost(host)
         case .postgres(let profile):
             selectedHost = profile.id
             searchFocused = false
-            if let existing = postgresTabs.first(where: { $0.profile.id == profile.id && !$0.closed }) {
+            if let existing = model.postgresTabs.first(where: { $0.profile.id == profile.id && !$0.closed }) {
                 model.selected = existing.id
             } else if profile.password == nil {
                 postgresEditor = profile
-            } else if !openingProfiles.contains(profile.id) {
-                openingProfiles.insert(profile.id)
+            } else if openingProfiles[profile.id] == nil {
+                let attempt = PostgresOpening()
+                openingProfiles[profile.id] = attempt
                 let epoch = workspaceEpoch
                 Task {
-                    defer { openingProfiles.remove(profile.id) }
-                    do { try await openPostgres(profile, writable:false, saved:nil) }
+                    defer { openingProfiles[profile.id] = nil }
+                    do { try await openPostgres(profile, writable:false, saved:nil, attempt:attempt) }
+                    catch is CancellationError { return }
                     catch {
                         guard workspaceEpoch == epoch else { return }
                         postgresEditor = profile
@@ -77,13 +80,12 @@ struct Workspace: View {
             }
         }
     }
-    private func newHost() { connecting = Host(name:"",address:"",user:"",port:22) }
     private func focusTerminal() {
+        if let n = currentNote { editors[n.id]?.focus(); return }
         searchFocused = false
-        if model.tabs.isEmpty {
-            if let host = filtered.first(where: { $0.id == selectedHost }) {
-                collapsedGroups.remove(host.group)
-            } else { selectedHost = visibleHosts.first?.id }
+        if currentDatabase != nil { treeFocused=false; return }
+        if currentTab == nil {
+            if selection == nil { selection=listing.targets(collapsed:collapsed).first }
             treeFocused = true
         } else {
             treeFocused = false
@@ -97,60 +99,132 @@ struct Workspace: View {
             model.connect(host,credential:credential,save:false,remember:true,replacing:old)
         } else { replacement = old; connecting = host }
     }
-    private func connectSelected() {
-        if let row = visibleHosts.first(where: { $0.id == selectedHost }) { openConnection(row) }
+    private func toggleGroup(_ name:String) {
+        selection = .group(name)
+        if collapsed.contains(name) { collapsed.remove(name) } else { collapsed.insert(name) }
     }
-    private var visibleHosts: [ConnectionRow] {
-        groups.filter { !query.isEmpty || !collapsedGroups.contains($0) }.flatMap { group in
-            rows(in:group)
-        }
+    private func connectSelected() {
+        if case .group(let name) = selection { toggleGroup(name); return }
+        if let row=connections.first(where: { $0.id == selectedHost }),
+           listing.owners[row.id] != nil,!collapsed.contains(row.group) { openConnection(row) }
     }
     private func selectHost(_ host: Host) {
         selectedHost = host.id; searchFocused = false; treeFocused = true
     }
-    private func moveHost(_ direction: Int, keepSearchFocus: Bool = false) -> KeyPress.Result {
-        let hosts = visibleHosts
-        guard !hosts.isEmpty else { return keepSearchFocus ? .handled : .ignored }
-        let index = hosts.firstIndex(where: { $0.id == selectedHost })
-        let next = index.map { min(hosts.count - 1,max(0,$0 + direction)) } ?? (direction > 0 ? 0 : hosts.count - 1)
-        if keepSearchFocus { selectedHost = hosts[next].id }
-        else { selectedHost = hosts[next].id; searchFocused = false; treeFocused = true }
+    private func moveHost(_ direction:Int,keepSearchFocus:Bool=false) -> KeyPress.Result {
+        guard let target=listing.step(selection,by:direction,collapsed:collapsed,itemsOnly:keepSearchFocus) else { return .ignored }
+        selection=target
+        if !keepSearchFocus { searchFocused=false; treeFocused=true }
+        return .handled
+    }
+    private func horizontal(_ right:Bool) -> KeyPress.Result {
+        switch selection {
+        case .item(let id):
+            if !right,let owner=listing.owners[id] { selection = .group(owner) }
+        case .group(let name):
+            if !right { collapsed.insert(name) }
+            else if collapsed.contains(name) { collapsed.remove(name) }
+            else if let id=listing.rows[name]?.first { selectedHost=id }
+        case nil: return .ignored
+        }
         return .handled
     }
     private var searchHasMarkedText: Bool {
         (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
     }
     private func updateSearchSelection() {
-        if query.isEmpty, let host = connections.first(where: { $0.id == selectedHost }) {
-            collapsedGroups.remove(host.group)
-        } else {
-            selectedHost = visibleHosts.first?.id
-        }
+        searchCollapsed.removeAll()
+        let result=listing
+        if query.isEmpty {
+            if !searchFocused,case .group(let name)=selection,result.groups.contains(name) { return }
+            if !searchFocused,let id=selectedHost,let owner=result.owners[id] {
+                if collapsedGroups.contains(owner) { selection = .group(owner) }
+                return
+            }
+            if let id=activeID,let group=result.owners[id] {
+                selection = collapsedGroups.contains(group) ? .group(group) : .item(id)
+            } else { selection=result.targets(collapsed:collapsedGroups).first }
+        } else { selection=result.step(nil,by:1,collapsed:[],itemsOnly:true) }
     }
     private func switchSession(_ direction: Int) {
-        let tabs = postgresTabs.map(\.id) + model.tabs.map(\.id)
+        let tabs = tabIDs
         guard !tabs.isEmpty else { return }
         let index = tabs.firstIndex(where: { $0 == model.selected })
         let next = index.map { ($0 + direction + tabs.count) % tabs.count } ?? 0
         model.selected = tabs[next]
-        if currentDatabase == nil { focusTerminal() }
-    }
-    private func expanded(_ group: String) -> Binding<Bool> {
-        Binding(get: { !query.isEmpty || !collapsedGroups.contains(group) }, set: { value in
-            if value { collapsedGroups.remove(group) } else { collapsedGroups.insert(group) }
-        })
     }
     private func editList(_ list: [Host]) {
         do { try model.replaceHosts(list) }
         catch { model.message = error.localizedDescription }
     }
-    private func removeHost(_ host: Host) {
+    private func removeHost(_ host:Host) {
+        let linked = postgresProfiles.filter { $0.sshHostID == host.id }
+        let choices = model.hosts.filter { $0.id != host.id }
         let alert = NSAlert()
         alert.messageText = L("删除主机「{0}」？",host.name)
+        let picker = NSPopUpButton(frame:NSRect(x:0,y:0,width:310,height:28))
+        if !linked.isEmpty {
+            let names=linked.map { $0.name }.joined(separator:"、")
+            alert.informativeText = L("以下数据库通过此主机连接：{0}",names) + "\n\n" +
+                (choices.isEmpty ? L("请先为这些数据库更改 SSH 隧道。") : L("选择替代主机，保存后下次连接生效。"))
+            if choices.isEmpty { alert.addButton(withTitle:L("确定")); alert.runModal(); return }
+            picker.addItem(withTitle:L("选择替代主机"))
+            for h in choices { picker.menu?.addItem(withTitle:"\(h.name) · \(h.user)@\(h.address):\(h.port)",action:nil,keyEquivalent:"") }
+            alert.accessoryView=picker
+        }
         alert.addButton(withTitle:L("取消"))
-        alert.addButton(withTitle:L("删除"))
-        if alert.runModal() == .alertSecondButtonReturn {
-            editList(model.hosts.filter { $0.id != host.id })
+        alert.addButton(withTitle:linked.isEmpty ? L("删除") : L("改绑并删除"))
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        change {
+            try requireEditable()
+            guard postgresProfiles.filter({ $0.sshHostID == host.id }) == linked else { throw CoreFailure(message:L("项目已变化，请重试")) }
+            let i=picker.indexOfSelectedItem-1
+            var next=WorkspaceConnections(hosts:model.hosts,profiles:postgresProfiles)
+            try next.removeHost(host.id,replacement:choices.indices.contains(i) ? choices[i].id : nil)
+            try Vault.store.commit(["hosts.v1":try JSONEncoder().encode(next.hosts),
+                                    PostgresProfile.vaultAccount:try JSONEncoder().encode(next.profiles)])
+            postgresProfiles=next.profiles
+            model.hosts=next.hosts
+            autoSync.schedule(after:5)
+        }
+    }
+    private func requireEditable() throws {
+        guard !autoSync.busy else { throw CoreFailure(message:L("同步正在进行，请稍后重试")) }
+        guard model.storageReady,book.ready,profilesReady else { throw CoreFailure(message:L("本机加密资料尚未成功读取，禁止覆盖已有资料")) }
+    }
+    private func reorganize(_ group:String,to destination:String) throws {
+        try requireEditable()
+        guard projectGroups.contains(group) else { throw CoreFailure(message:L("分组不可用")) }
+        var next=WorkspaceConnections(hosts:model.hosts,profiles:postgresProfiles)
+        next.moveGroup(group,to:destination)
+        try book.reorganize(group,to:destination,hosts:next.hosts,profiles:next.profiles)
+        model.hosts=next.hosts
+        postgresProfiles=next.profiles
+        collapsedGroups.remove(group)
+        collapsedGroups.remove(destination)
+        query=""
+        selection = .group(destination)
+    }
+    private func removeGroup(_ group:String) {
+        let count=connections.filter { $0.group == group }.count
+        let choices=destinations.filter { $0 != group }
+        let alert=NSAlert()
+        alert.messageText=L("删除分组「{0}」？",group)
+        let picker=NSPopUpButton(frame:NSRect(x:0,y:0,width:280,height:28))
+        if count>0 {
+            alert.informativeText=L("将 {0} 个项目移到以下分组，保留所有项目。",count)
+            for name in choices { picker.menu?.addItem(withTitle:name == "未分组" ? L("未分组") : name,action:nil,keyEquivalent:"") }
+            picker.selectItem(at:choices.firstIndex(of:"未分组") ?? 0)
+            alert.accessoryView=picker
+        }
+        alert.addButton(withTitle:L("取消"))
+        alert.addButton(withTitle:count>0 ? L("移动并删除分组") : L("删除"))
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        change {
+            guard connections.filter({$0.group == group}).count == count else { throw CoreFailure(message:L("项目已变化，请重试")) }
+            try requireEditable()
+            if count == 0 { try book.group(group,remove:true); collapsedGroups.remove(group); selection=nil }
+            else if choices.indices.contains(picker.indexOfSelectedItem) { try reorganize(group,to:choices[picker.indexOfSelectedItem]) }
         }
     }
     private func duplicate(_ tab: SessionModel) {
@@ -175,6 +249,7 @@ struct Workspace: View {
     }
     private var currentTab: SessionModel? { model.tabs.first { $0.id == model.selected } }
     private func searchHosts() {
+        showNew = false
         sidebarVisible = true
         DispatchQueue.main.async { treeFocused = false; searchFocused = true }
     }
@@ -192,26 +267,11 @@ struct Workspace: View {
         Button(L("关闭会话")) { model.close(tab) }
     }
     private func hostRow(_ host: Host) -> some View {
-        HStack(spacing:12) {
-            Image(systemName:"server.rack").font(.system(size:16,weight:.medium)).foregroundStyle(Chrome.hostColor(host.name))
-                .frame(width:30,height:30).background(Chrome.hostColor(host.name).opacity(0.18),in:RoundedRectangle(cornerRadius:7))
-            VStack(alignment:.leading,spacing:2) {
-                Text(host.name).fontWeight(selectedHost == host.id ? .semibold : .regular).lineLimit(1)
-                if !compact {
-                    Text("\(host.user)@\(host.address)").font(.system(size:11 + prefs.interfaceSize))
-                        .foregroundStyle(Chrome.secondary).lineLimit(1).truncationMode(.middle)
-                }
-            }
-            Spacer(minLength:4)
+        SidebarProjectRow(item:.ssh(host),selected:selectedHost == host.id,focused:treeFocused,directory:directoryMode) {
             if model.tabs.contains(where: { $0.host.id == host.id && !$0.closed && $0.status == "已连接" }) {
                 Circle().fill(Chrome.mint).frame(width:8,height:8).accessibilityLabel(L("已连接"))
             }
-        }.font(.system(size:14 + prefs.interfaceSize)).padding(.horizontal,12).frame(height:compact ? 34 : 50)
-            .background(selectedHost == host.id ? Chrome.mint.opacity(0.16) : .clear,in:RoundedRectangle(cornerRadius:10))
-            .contentShape(RoundedRectangle(cornerRadius:10)).id(host.id)
-            .help(L("{0}@{1}:{2} · 双击连接" ,host.user,host.address,host.port))
-            .overlay(RoundedRectangle(cornerRadius:10).stroke(treeFocused && selectedHost == host.id ? Chrome.mint : .clear,lineWidth:2))
-            .accessibilityAddTraits(selectedHost == host.id ? [.isSelected] : [])
+        }
             .onTapGesture(count:2) { openHost(host) }
             .simultaneousGesture(TapGesture().onEnded { selectHost(host) })
             .contextMenu {
@@ -228,87 +288,130 @@ struct Workspace: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(host.address,forType:.string)
                 }
-                Menu(L("移动到分组")) {
-                    ForEach(Array(Set(model.hosts.map(\.group) + ["未分组"])).sorted(),id:\.self) { group in
-                        Button(group == "未分组" ? L("未分组") : group) {
-                            var list = model.hosts
-                            if let i = list.firstIndex(where: { $0.id == host.id }) {
-                                list[i].group = group
-                                editList(list)
-                                collapsedGroups.remove(group)
-                            }
-                        }.disabled(group == host.group)
-                    }
-                }
+                moveMenu(.ssh(host))
                 Divider()
                 Button(L("删除"),role:.destructive) { removeHost(host) }
             }
     }
-    private var hostTree: some View {
-        ScrollViewReader { proxy in
+    private func groupHeader(_ name:String,count:Int) -> some View {
+        SidebarFolder(name:name,count:count,collapsed:collapsed.contains(name),
+                      selected:selection == .group(name),focused:treeFocused,toggle:{
+            searchFocused=false; treeFocused=true; toggleGroup(name)
+        }) {
+            newItems(name)
+        } actions: {
+            Button(L("全部展开")) { collapsed=[] }
+            Button(L("全部折叠")) { selection = .group(name); collapsed=Set(listing.groups) }
+            if name != "未分组" {
+                Divider()
+                Button(L("重命名分组")) { notePrompt=NotePrompt(group:name,folder:true,originalFolder:name) }
+                Button(L("删除分组"),role:.destructive) { removeGroup(name) }
+            }
+        }
+        .id(TreeTarget.group(name))
+        .dropDestination(for:String.self) { values,_ in
+            guard let value=values.first else { return false }
+            return moveProject(value,to:name)
+        }
+    }
+    private func projectRow(_ row:WorkspaceItem,match:String?) -> some View {
+        Group {
+            switch row {
+            case .ssh(let host): hostRow(host)
+            case .postgres(let profile): postgresRow(profile)
+            case .note(let note): noteRow(note,match:match)
+            }
+        }
+        .overlay(alignment:.leading) {
+            if activeID == row.id {
+                Capsule().fill(Chrome.mint).frame(width:3,height:directoryMode ? 16 : 22).padding(.leading,4)
+                    .allowsHitTesting(false).accessibilityLabel(L("当前项目"))
+            }
+        }
+        .draggable("pocketssh-item:" + row.id.uuidString)
+        .id(TreeTarget.item(row.id))
+    }
+    private var hostTree:some View {
+        let items=connections
+        let result=index.listing(items,folders:book.groups,query:query)
+        let lookup=Dictionary(items.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
+        let folded=collapsed
+        let targets=result.targets(collapsed:folded)
+        return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment:.leading,spacing:4) {
-                    ForEach(groups,id: \.self) { group in
-                        Button { expanded(group).wrappedValue.toggle() } label: {
-                            HStack(spacing:10) {
-                                Image(systemName:expanded(group).wrappedValue ? "chevron.down" : "chevron.right").font(.system(size:11,weight:.semibold)).frame(width:12)
-                                Text(group == "未分组" ? L("未分组") : group).lineLimit(1)
-                                Text(String(filtered.filter { $0.group == group }.count)).font(.caption).foregroundStyle(Chrome.secondary)
-                                Spacer(minLength:0)
-                            }.font(.system(size:14 + prefs.interfaceSize,weight:.semibold)).padding(.horizontal,6).frame(height:38).contentShape(Rectangle())
-                        }.buttonStyle(.plain).padding(.top,12)
-                        if expanded(group).wrappedValue {
-                            ForEach(rows(in:group)) { row in
-                                switch row {
-                                case .ssh(let host): hostRow(host)
-                                case .postgres(let profile): postgresRow(profile)
-                                }
+                LazyVStack(alignment:.leading,spacing:0) {
+                    ForEach(result.groups,id:\.self) { name in
+                        let ids=result.rows[name] ?? []
+                        groupHeader(name,count:ids.count)
+                        if !folded.contains(name) {
+                            ForEach(ids,id:\.self) { id in
+                                if let row=lookup[id] { projectRow(row,match:result.snippets[id]) }
                             }
                         }
                     }
-                }.padding(.horizontal,16).padding(.top,4).padding(.bottom,16)
+                }.padding(.horizontal,SidebarLayout.inset).padding(.vertical,4)
             }.focusable().focusEffectDisabled().focused($treeFocused)
-                .onKeyPress(.upArrow) { moveHost(-1) }
-                .onKeyPress(.downArrow) { moveHost(1) }
-                .onKeyPress(.leftArrow) {
-                    guard let host = connections.first(where: { $0.id == selectedHost }) else { return .ignored }
-                    collapsedGroups.insert(host.group); return .handled
-                }
-                .onKeyPress(.rightArrow) {
-                    guard let host = connections.first(where: { $0.id == selectedHost }) else { return .ignored }
-                    collapsedGroups.remove(host.group); return .handled
-                }
-                .onChange(of:selectedHost) { _,id in if treeFocused || searchFocused, let id { proxy.scrollTo(id) } }
-                .onChange(of:visibleHosts.map(\.id)) { _,_ in
-                    if searchFocused, let id = selectedHost { proxy.scrollTo(id) }
-                }
+                .onKeyPress(.upArrow,phases:[.down,.repeat]) { _ in moveHost(-1) }
+                .onKeyPress(.downArrow,phases:[.down,.repeat]) { _ in moveHost(1) }
+                .onKeyPress(.leftArrow) { horizontal(false) }
+                .onKeyPress(.rightArrow) { horizontal(true) }
                 .onKeyPress(.return) { connectSelected(); return .handled }
+                .onKeyPress(.escape) { if !query.isEmpty { query="" } else { focusTerminal() }; return .handled }
+                .onChange(of:selection) { _,target in if let target { proxy.scrollTo(target) } }
+                .onChange(of:targets) { _,visible in
+                    if let selection,!visible.contains(selection) {
+                        if case .item(let id)=selection,let owner=result.owners[id] { self.selection = .group(owner) }
+                        else { self.selection=visible.first }
+                    }
+                }
                 .overlay {
-                    if filtered.isEmpty {
-                        Text(query.isEmpty ? L("暂无连接，点击 + 添加") : L("没有匹配的连接"))
-                            .font(.system(size:13 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).allowsHitTesting(false)
+                    if result.groups.isEmpty {
+                        Text(query.isEmpty ? L("暂无项目，点击 + 添加") : L("没有匹配的项目"))
+                            .font(.system(size:13+prefs.interfaceSize)).foregroundStyle(Chrome.secondary).allowsHitTesting(false)
                     }
                 }
         }
     }
     private var sidebar: some View {
         VStack(spacing:0) {
-            HStack {
-                Text(L("连接")).font(.system(size:23 + prefs.interfaceSize,weight:.bold))
+            HStack(spacing:2) {
+                Text(L("工作区")).font(.system(size:15 + prefs.interfaceSize,weight:.semibold)).padding(.leading,4)
                 Spacer()
+                Button { showNew.toggle() } label: {
+                    Image(systemName:"plus").font(.system(size:14,weight:.medium))
+                        .foregroundStyle(Chrome.secondary).frame(width:26,height:26).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .keyboardShortcut("n")
+                    .help(L("新建项目（⌘N）")).accessibilityLabel(L("新建项目"))
+                    .popover(isPresented:$showNew,arrowEdge:.bottom) {
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(defaultGroup == "未分组" ? L("未分组") : defaultGroup)
+                                .font(.caption).foregroundStyle(Chrome.secondary).lineLimit(1).padding(.horizontal,8)
+                            projectMenu
+                        }.buttonStyle(ProjectActionStyle()).frame(width:184).padding(8)
+                    }
                 Menu {
-                    Button(action:newHost) { Label(L("SSH 连接"),systemImage:"server.rack") }
-                    Button(action:newPostgres) { Label("PostgreSQL",systemImage:"cylinder") }
+                    Picker(L("左栏显示"),selection:$directoryMode) {
+                        Label(L("目录模式"),systemImage:"list.bullet").tag(true)
+                        Label(L("详细模式"),systemImage:"list.bullet.rectangle").tag(false)
+                    }.pickerStyle(.inline)
+                    Divider()
+                    Button(L("全部展开")) { collapsed=[] }
+                    Button(L("全部折叠")) { collapsed=Set(listing.groups) }
                 } label: {
-                    Image(systemName:"plus").font(.system(size:12,weight:.semibold))
-                        .foregroundStyle(Chrome.onAccent).frame(width:30,height:30)
-                        .background(Chrome.mint,in:RoundedRectangle(cornerRadius:7))
+                    Image(systemName:"ellipsis").font(.system(size:14,weight:.medium))
+                        .foregroundStyle(Chrome.secondary).frame(width:26,height:26)
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help(L("新建连接（⌘N）")).accessibilityLabel(L("新建连接"))
-            }.padding(.horizontal,20).frame(height:62)
+                    .help(L("工作区选项")).accessibilityLabel(L("工作区选项"))
+            }.padding(.horizontal,10).frame(height:38)
             HStack(spacing:6) {
                 Image(systemName:"magnifyingglass").foregroundStyle(Chrome.secondary)
-                TextField(L("搜索连接或分组"),text:$query).textFieldStyle(.plain).focused($searchFocused)
+                TextField(L("搜索"),text:$query).textFieldStyle(.plain).focused($searchFocused)
+                    .help(L("搜索项目、分组或便签正文") + " (⌘K)")
+                    .onExitCommand {
+                        guard !searchHasMarkedText else { return }
+                        if !query.isEmpty { query="" } else { searchFocused=false; treeFocused=true }
+                    }
                     .onChange(of:query) { _,_ in updateSearchSelection() }
                     .onKeyPress(.upArrow,phases:[.down,.repeat]) { _ in
                         guard !searchHasMarkedText else { return .ignored }
@@ -322,8 +425,22 @@ struct Workspace: View {
                         guard !searchHasMarkedText else { return .ignored }
                         connectSelected(); return .handled
                     }
-                if !query.isEmpty { Button { query = "" } label: { Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain) }
-            }.font(.system(size:12 + prefs.interfaceSize)).padding(.horizontal,12).frame(height:38).background(Chrome.background,in:RoundedRectangle(cornerRadius:10)).overlay(RoundedRectangle(cornerRadius:10).stroke(Chrome.stroke,lineWidth:1)).padding(.horizontal,16).padding(.bottom,8)
+                if query.isEmpty {
+                    Text("⌘K").font(.system(size:11,weight:.medium)).foregroundStyle(Chrome.secondary)
+                        .padding(.horizontal,4).frame(height:18)
+                        .background(Chrome.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:4))
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                } else {
+                    Button { query = "" } label: { Image(systemName:"xmark.circle.fill").frame(width:24,height:24) }
+                        .buttonStyle(.plain).accessibilityLabel(L("清除搜索"))
+                }
+            }.font(.system(size:12 + prefs.interfaceSize)).padding(.leading,8).padding(.trailing,5)
+                .frame(height:28).background(Chrome.background,in:RoundedRectangle(cornerRadius:6))
+                .overlay(RoundedRectangle(cornerRadius:6).stroke(searchFocused ? Chrome.mint : Chrome.stroke,lineWidth:1))
+                .padding(.horizontal,12).padding(.bottom,4)
+            if !book.ready && !book.error.isEmpty {
+                Button(L("重试")) { book.load() }
+            }
             if let tab = currentDatabase {
                 VSplitView {
                     hostTree.frame(minHeight:100)
@@ -336,20 +453,26 @@ struct Workspace: View {
             }
             Divider()
             HStack(spacing:0) {
-                Button { openSettings() } label: { Label(L("设置"),systemImage:"gearshape").frame(maxWidth:.infinity) }
-                Divider().frame(height:18)
+                Button { openSettings() } label: { Label(L("设置"),systemImage:"gearshape").frame(height:28).contentShape(Rectangle()) }
+                Spacer(minLength:4)
                 Button { prefs.section = "同步"; openSettings() } label: {
-                    HStack(spacing:8) { if autoSync.busy { ProgressView().controlSize(.small) }
-                        else { Image(systemName:autoSync.failed ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath").foregroundStyle(autoSync.failed ? Color.orange : Chrome.mint) }
-                        Text(L("同步")) }.frame(maxWidth:.infinity)
+                    HStack(spacing:5) {
+                        if autoSync.busy { DelayedProgress().controlSize(.small).frame(width:16,height:16) }
+                        else { Image(systemName:autoSync.symbol).foregroundStyle(autoSync.failed ? Color.orange : Chrome.mint) }
+                        Text(autoSync.caption).lineLimit(1).minimumScaleFactor(0.82)
+                    }.frame(height:28).contentShape(Rectangle())
                 }.help(autoSync.status.isEmpty ? L("同步设置") : Localization.message(autoSync.status))
-            }.buttonStyle(.plain).font(.system(size:13 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).frame(height:48)
-
+                if autoSync.failed && !autoSync.busy {
+                    Button { autoSync.retry() } label: { Image(systemName:"arrow.clockwise").frame(width:26,height:28) }
+                        .help(L("重试")).accessibilityLabel(L("重试"))
+                }
+            }.buttonStyle(.plain).font(.system(size:12 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary)
+                .padding(.horizontal,14).frame(height:34)
         }.frame(minWidth:220,idealWidth:280,maxWidth:380).background(Chrome.sidebar)
     }
     private func loadPostgresProfiles() {
-        do { postgresProfiles = try Vault.read(PostgresProfile.vaultAccount).map(PostgresProfile.decode) ?? [] }
-        catch { model.message = error.localizedDescription }
+        do { postgresProfiles = try Vault.read(PostgresProfile.vaultAccount).map(PostgresProfile.decode) ?? []; profilesReady=true }
+        catch { profilesReady=false; model.message = error.localizedDescription }
     }
     private func persistPostgresProfiles(_ profiles:[PostgresProfile], preserveHostIDs:Bool = false) throws {
         guard !autoSync.busy else { throw CoreFailure(message:L("同步进行中，请稍后保存主机")) }
@@ -362,6 +485,7 @@ struct Workspace: View {
         }
         try Vault.store.commit(records)
         postgresProfiles = profiles
+        autoSync.schedule(after:5)
     }
     private func postgresRequest(_ profile:PostgresProfile, writable:Bool) throws -> [String:Any] {
         var request:[String:Any] = ["op":"pg_open","host":profile.host,"port":profile.port,
@@ -378,25 +502,25 @@ struct Workspace: View {
         }
         return request
     }
-    private func testPostgres(_ profile:PostgresProfile) async throws {
-        let request = try postgresRequest(profile,writable:false)
-        try await Task.detached {
-            let result = try Core.call(request)
-            guard let handle = result["id"] as? UInt64 else { throw CoreFailure(message:L("无法创建数据库会话")) }
-            _ = try Core.call(["op":"pg_close","id":handle])
-        }.value
+    private func testPostgres(_ profile:PostgresProfile, attempt:PostgresOpening) async throws {
+        let handle = try await attempt.start(postgresRequest(profile,writable:false))
+        _ = try Core.call(["op":"pg_close","id":handle])
     }
     private func savePostgres(_ profile: PostgresProfile) throws {
+        let previous = postgresProfiles.first { $0.id == profile.id }
+        var saved=profile
+        saved.modified=previous?.modified
+        guard saved != previous else { return }
+        saved.modified=Date()
         var profiles = postgresProfiles.filter { $0.id != profile.id }
-        profiles.append(profile)
+        profiles.append(saved)
         try persistPostgresProfiles(profiles, preserveHostIDs: profile.sshHostID != nil)
     }
 
-    private func openPostgres(_ profile: PostgresProfile, writable: Bool, saved: PostgresProfile?) async throws {
+    private func openPostgres(_ profile: PostgresProfile, writable: Bool, saved: PostgresProfile?, attempt:PostgresOpening) async throws {
         let request = try postgresRequest(profile, writable: writable)
         let epoch = workspaceEpoch
-        let result = try await Task.detached { try Core.call(request) }.value
-        guard let handle = result["id"] as? UInt64 else { throw CoreFailure(message: L("无法创建数据库会话")) }
+        let handle = try await attempt.start(request)
         do {
             guard workspaceEpoch == epoch else { throw CancellationError() }
             if let saved { try savePostgres(saved) }
@@ -405,47 +529,26 @@ struct Workspace: View {
             throw error
         }
         let tab = PostgresSession(handle:handle,profile:profile,writable:writable)
-        postgresTabs.append(tab)
+        model.postgresTabs.append(tab)
         model.selected = tab.id
         tab.run(objectsOnly:true)
     }
 
     private func closePostgres(_ tab:PostgresSession) {
-        if tab.busy {
-            let alert = NSAlert()
-            alert.messageText = L("关闭会话？")
-            alert.informativeText = L("正在执行的 SQL 会请求取消，已生效的更改不会撤销。")
-            alert.addButton(withTitle:L("取消"))
-            alert.addButton(withTitle:L("关闭"))
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-        }
+        guard PostgresSession.confirmClose([tab]) else { return }
         tab.close()
-        postgresTabs.removeAll { $0.id == tab.id }
-        if model.selected == tab.id { model.selected = postgresTabs.last?.id ?? model.tabs.last?.id }
+        model.postgresTabs.removeAll { $0.id == tab.id }
+        if model.selected == tab.id { model.selected = model.postgresTabs.last?.id ?? model.tabs.last?.id }
     }
     private func postgresRow(_ profile:PostgresProfile) -> some View {
-        let selected = selectedHost == profile.id
-        return HStack(spacing:12) {
-            Image(systemName:"cylinder").font(.system(size:16,weight:.medium))
-                .foregroundStyle(Chrome.hostColor(profile.name)).frame(width:30,height:30)
-                .background(Chrome.hostColor(profile.name).opacity(0.18),in:RoundedRectangle(cornerRadius:7))
-            VStack(alignment:.leading,spacing:2) {
-                Text(profile.name).fontWeight(selected ? .semibold : .regular).lineLimit(1)
-                if !compact {
-                    Text("PostgreSQL · \(profile.database)").font(.system(size:11 + prefs.interfaceSize))
-                        .foregroundStyle(Chrome.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength:4)
-            if openingProfiles.contains(profile.id) {
-                ProgressView().controlSize(.mini)
-            } else if postgresTabs.contains(where:{ $0.profile.id == profile.id && !$0.closed }) {
+        SidebarProjectRow(item:.postgres(profile),selected:selectedHost == profile.id,focused:treeFocused,directory:directoryMode) {
+            if let attempt = openingProfiles[profile.id] {
+                PostgresOpeningStatus(attempt:attempt)
+                DelayedProgress().controlSize(.mini)
+            } else if model.postgresTabs.contains(where:{ $0.profile.id == profile.id && !$0.closed }) {
                 Circle().fill(Chrome.mint).frame(width:8,height:8).accessibilityLabel(L("已连接"))
             }
-        }.font(.system(size:14 + prefs.interfaceSize)).padding(.horizontal,12).frame(height:compact ? 34 : 50)
-            .background(selected ? Chrome.mint.opacity(0.16) : .clear,in:RoundedRectangle(cornerRadius:10))
-            .contentShape(Rectangle()).id(profile.id)
-            .accessibilityAddTraits(selected ? [.isSelected] : [])
+        }
             .onTapGesture(count:2) { openConnection(.postgres(profile)) }
             .simultaneousGesture(TapGesture().onEnded {
                 selectedHost = profile.id; searchFocused = false; treeFocused = true
@@ -453,6 +556,15 @@ struct Workspace: View {
             .contextMenu {
                 Button(L("连接")) { openConnection(.postgres(profile)) }
                 Button(L("编辑连接…")) { postgresEditor = profile }
+                Button(L("复制连接")) {
+                    var copy=profile
+                    copy.id=UUID()
+                    copy.name=L("{0} 副本",profile.name)
+                    copy.password=nil
+                    postgresEditor=copy
+                }
+                moveMenu(.postgres(profile))
+                Divider()
                 Button(L("删除"),role:.destructive) {
                     let alert = NSAlert()
                     alert.messageText = L("删除连接「{0}」？",profile.name)
@@ -467,20 +579,20 @@ struct Workspace: View {
     private var topbar: some View {
         HStack(spacing:8) {
             Button { sidebarVisible.toggle() } label: { Image(systemName:"sidebar.left") }
-                .buttonStyle(.plain).keyboardShortcut("b").help(L("切换侧栏（⌘B）"))
-            if model.tabs.isEmpty && postgresTabs.isEmpty {
+                .buttonStyle(.plain).keyboardShortcut("b",modifiers:currentNote == nil ? .command : [.command,.shift]).help(L("切换侧栏"))
+            if tabIDs.isEmpty {
                 Label(L("会话"),systemImage:"terminal").foregroundStyle(Chrome.secondary)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
                         HStack(spacing:8) {
-                            ForEach(postgresTabs) { tab in
+                            ForEach(model.postgresTabs) { tab in
                                 PostgresTab(session:tab,selected:model.selected == tab.id,
-                                            select:{ model.selected = tab.id },close:{ closePostgres(tab) }).id(tab.id)
+                                            select:{ model.selected = tab.id; selectActive() },close:{ closePostgres(tab) }).id(tab.id)
                             }
                             ForEach(model.tabs) { tab in
                                 SessionTab(session:tab,selected:model.selected == tab.id,select: {
-                                    model.selected = tab.id; focusTerminal()
+                                    model.selected = tab.id; selectActive(); focusTerminal()
                                 } ,close: { model.close(tab) }).id(tab.id)
                                 .contextMenu { tabMenu(tab) }
                                 .draggable(tab.id.uuidString)
@@ -492,6 +604,7 @@ struct Workspace: View {
                                     return true
                                 }
                             }
+                            noteTabs
                         }
                     }
                     .onChange(of:model.selected) { _,id in
@@ -512,7 +625,11 @@ struct Workspace: View {
     }
     private var sessions: some View {
         VStack(spacing:0) {
-            if let tab = currentDatabase {
+            if let note = currentNote, let editor = editors[note.id] {
+                NotePanel(editor:editor,book:book,note:note,
+                    rename:{ notePrompt = NotePrompt(note:note,group:note.group) },
+                    export:{ exportNote(note.id) }).id(ObjectIdentifier(editor))
+            } else if let tab = currentDatabase {
                 PostgresPanel(session:tab).id(tab.id)
             } else if let session = model.tabs.first(where: { $0.id == model.selected }) {
                 SessionPanel(session:session,reconnect: {
@@ -521,13 +638,10 @@ struct Workspace: View {
             } else {
                 VStack(spacing:14) {
                     Image(systemName:"terminal").font(.system(size:32 + prefs.interfaceSize,weight:.light)).foregroundStyle(Chrome.mint)
-                    Text(L("没有打开的会话")).font(.system(size:18 + prefs.interfaceSize))
-                    Text(connections.isEmpty ? L("添加 SSH 主机或 PostgreSQL 连接。") : L("双击左侧连接，或选中后按回车。")).font(.system(size:12 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary)
+                    Text(L("没有打开的项目")).font(.system(size:18 + prefs.interfaceSize))
+                    Text(connections.isEmpty ? L("添加 SSH、PostgreSQL 或 Markdown 便签。") : L("双击左侧项目，或选中后按回车。")).font(.system(size:12 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary)
                     if connections.isEmpty {
-                        Menu(L("新建连接")) {
-                            Button(L("SSH 连接"),action:newHost)
-                            Button("PostgreSQL",action:newPostgres)
-                        }.fixedSize()
+                        Menu(L("新建项目")) { projectMenu }.fixedSize()
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
@@ -541,29 +655,38 @@ struct Workspace: View {
                 topbar
                 Divider()
                 sessions
-                HStack {
-                    Spacer(); Text(currentDatabase == nil ? "SSH · UTF-8" : "PostgreSQL"); Divider().frame(height:12); Text(L("{0} 个会话" ,model.tabs.count + postgresTabs.count))
-                }.font(.system(size:11 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).padding(.horizontal,18).frame(height:compact ? 24 : 34).background(Chrome.sidebar).overlay(alignment:.top) { Chrome.stroke.frame(height:1) }
+                statusBar.font(.system(size:11 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary).padding(.horizontal,18).frame(height:compact ? 24 : 34).background(Chrome.sidebar).overlay(alignment:.top) { Chrome.stroke.frame(height:1) }
             }.frame(minWidth:600,maxWidth:.infinity,maxHeight:.infinity)
         }.background(Chrome.background).foregroundStyle(Chrome.primary).tint(Chrome.mint).frame(minWidth:900,minHeight:600)
             .background(SessionWindowShortcuts(closeSession: {
+                if let note = currentNote { closeNote(note); return true }
                 if let tab = currentDatabase { closePostgres(tab); return true }
                 guard let tab = model.tabs.first(where: { $0.id == model.selected }) ?? model.tabs.last else { return false }
                 model.close(tab)
                 return true
-            },switchSession:switchSession).frame(width:0,height:0))
+            },switchSession:switchSession,focusSearch:searchHosts).frame(width:0,height:0))
             .background {
                 Group {
-                    Button("") { if currentDatabase == nil { newHost() } else { newPostgres() } }.keyboardShortcut("n")
+                    if !sidebarVisible {
+                        Button("") {
+                            sidebarVisible=true
+                            DispatchQueue.main.async { showNew=true }
+                        }.keyboardShortcut("n")
+                    }
+                    if currentNote == nil {
                     Button("") { if let tab = currentTab { history = tab } else { searchHosts() } }.keyboardShortcut("f")
                     Button("",action:searchHosts).keyboardShortcut("i")
+                    }
                     ForEach(1...9,id: \.self) { number in
                         Button("") {
-                            let tabs = postgresTabs.map(\.id) + model.tabs.map(\.id)
+                            let tabs = tabIDs
                             if number <= tabs.count { model.selected = tabs[number - 1] }
                         }.keyboardShortcut(KeyEquivalent(Character(String(number))))
                     }
                 }.hidden()
+            }
+            .sheet(item:$notePrompt,onDismiss: { if let n = currentNote { editors[n.id]?.focus() } }) { prompt in
+                NoteForm(prompt:prompt,groups:destinations) { name,group in try savePrompt(prompt,name:name,group:group) }
             }
             .sheet(item:$history,onDismiss:focusTerminal) { tab in TerminalHistory(session:tab) }
             .sheet(item:$postgresEditor) { profile in
@@ -580,21 +703,56 @@ struct Workspace: View {
                 }
                 Button(L("确定")) { model.message = ""; model.failedConnection = nil; focusTerminal() }
             } message: { Text(Localization.message(model.message)) }
-            .onChange(of:model.selected) { _,_ in
-                if currentDatabase == nil { focusTerminal() }
+            .onChange(of:model.selected) { old,new in
+                if let old,book.openIDs.contains(old),!book.save() { model.message = book.error }
+                if searchFocused || treeFocused,let old,!tabIDs.contains(old) {
+                    if let n=currentNote { prepareEditor(n,focus:false) }
+                    return
+                }
+                selectActive()
+                if let n = currentNote { activate(n) }
+                else if new == nil,let last = book.opened.last { activate(last) }
+                else if currentDatabase == nil { focusTerminal() }
             }
             .onChange(of:model.tabs.count) { _,count in if count == 0 { focusTerminal() } }
-            .onAppear(perform:loadPostgresProfiles)
+            .onChange(of:collapsedGroups) { _,groups in
+                UserDefaults.standard.set(groups.map(WorkspaceIndex.folderKey),forKey:"workspace.collapsed")
+            }
+            .onAppear {
+                model.load()
+                loadPostgresProfiles()
+                book.load()
+                let saved=Set(UserDefaults.standard.stringArray(forKey:"workspace.collapsed") ?? [])
+                collapsedGroups=Set(projectGroups.filter { saved.contains(WorkspaceIndex.folderKey($0)) })
+                if !book.ready { model.message = book.error }
+                if let n = currentNote { activate(n) }
+            }
             .onReceive(autoSync.$revision.dropFirst()) { _ in
                 loadPostgresProfiles()
+                editors = editors.filter { book.openIDs.contains($0.key) }
+                if let n = currentNote {
+                    prepareEditor(n,focus:!searchFocused && !treeFocused && editors[n.id]?.web.window?.firstResponder === editors[n.id]?.web)
+                }
+                else if let id = model.selected,!tabIDs.contains(id) { model.selected = tabIDs.last }
                 do { if let data = try Vault.read("hosts.v1") { model.hosts = try JSONDecoder().decode([Host].self,from:data) } }
                 catch { model.message = L("同步资料读取失败，原资料已保留") }
             }
             .task(id:model.selected) { model.load(); autoSync.startIfNeeded(); await model.observeChanges() }
             .onDisappear {
+                book.save()
                 workspaceEpoch = UUID()
                 for tab in model.tabs { tab.disconnect() }
-                postgresTabs.forEach { $0.close() }
+                openingProfiles.values.forEach { $0.cancel() }
+                // Keep only draft text and credential-free profile metadata on window reopen.
+                model.postgresTabs = model.postgresTabs.compactMap { tab in
+                    tab.close()
+                    guard tab.hasDraft else { return nil }
+                    let draft = PostgresSession(handle:0, profile:tab.profile, writable:false)
+                    draft.closed = true
+                    draft.sql = tab.sql
+                    return draft
+                }
+                if let first = model.postgresTabs.first { model.selected = first.id }
             }
     }
 }
@@ -621,7 +779,167 @@ struct SessionStatusMark: View {
             Image(systemName:session.status == "已断开" ? "circle" : "exclamationmark.triangle")
                 .foregroundStyle(Chrome.secondary).font(.caption)
         } else {
-            ProgressView().controlSize(.mini)
+            DelayedProgress().controlSize(.mini)
+        }
+    }
+}
+
+private extension Workspace {
+    var currentNote:MarkdownNote? {
+        guard let id = model.selected, book.openIDs.contains(id) else { return nil }
+        return book.item(id)
+    }
+    var tabIDs:[UUID] { model.postgresTabs.map(\.id) + model.tabs.map(\.id) + book.openIDs }
+    var projectGroups:[String] { Array(Set(connections.map(\.group)).union(book.groups)).sorted(by:WorkspaceIndex.groupOrder) }
+    var destinations:[String] { projectGroups.filter { $0 != "未分组" } + ["未分组"] }
+    var defaultGroup:String {
+        if case .group(let group)=selection,projectGroups.contains(group) { return group }
+        return connections.first { $0.id == selectedHost }?.group ?? "未分组"
+    }
+    func prepareEditor(_ note:MarkdownNote,focus:Bool) {
+        if editors[note.id] == nil || editors[note.id]?.generation != book.generation[note.id] {
+            let bundle = Bundle.main.url(forResource:"PocketSSH_PocketSSH",withExtension:"bundle").flatMap { Bundle(url:$0) } ?? Bundle.module
+            editors[note.id] = NoteEditor(note,book:book,bundle:bundle,initialFocus:focus)
+        }
+    }
+    func activate(_ note:MarkdownNote) {
+        book.open(note.id)
+        prepareEditor(note,focus:true)
+        selectedHost = note.id
+        searchFocused = false; treeFocused = false
+        model.selected = note.id
+        selectActive()
+        DispatchQueue.main.async { if !searchFocused && model.selected == note.id { editors[note.id]?.focus() } }
+    }
+    func closeNote(_ note:MarkdownNote) {
+        guard let editor = editors[note.id] else { return }
+        editor.flush { ok in
+            guard ok else { model.message = book.error.isEmpty ? L("便签保存失败") : book.error; return }
+            book.close(note.id)
+            editors[note.id] = nil
+            if model.selected == note.id { model.selected = tabIDs.last }
+        }
+    }
+    func change(_ work:()throws->Void) {
+        do { try work() } catch { model.message = error.localizedDescription }
+    }
+    func savePrompt(_ prompt:NotePrompt, name:String, group:String) throws {
+        if prompt.folder {
+            if prompt.originalFolder == name { return }
+            guard !destinations.contains(name) else { throw CoreFailure(message:L("分组已存在")) }
+            if let original=prompt.originalFolder { try reorganize(original,to:name); return }
+            try book.group(name)
+            query = ""; collapsedGroups.remove(name); selection = .group(name)
+            return
+        }
+        var note = MarkdownNote(title:name,group:group)
+        if let existing = prompt.note {
+            guard let saved = book.item(existing.id) else { throw CoreFailure(message:L("便签不存在")) }
+            note = saved; note.title = name; note.group = group; note.touch()
+        }
+        try book.put(note)
+        query = ""; collapsedGroups.remove(group)
+        activate(note)
+    }
+    func exportNote(_ id:UUID) {
+        guard let note = book.item(id) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = note.title.replacingOccurrences(of:"/",with:"-") + ".md"
+        panel.message = L("导出的 Markdown 和图片均未加密。")
+        guard panel.runModal() == .OK,let url = panel.url else { return }
+        Task { @MainActor in
+            do {
+                for ref in AttachmentStore.references(note.text) { try await book.attachments.ensureCached(ref) }
+                try book.attachments.export(note.text,to:url)
+            } catch { model.message = error.localizedDescription }
+        }
+    }
+    func deleteNote(_ note:MarkdownNote) {
+        let alert = NSAlert()
+        alert.messageText = L("删除便签「{0}」？",note.title)
+        alert.informativeText = L("删除后无法恢复。")
+        alert.addButton(withTitle:L("取消"))
+        alert.addButton(withTitle:L("删除"))
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        change {
+            try book.remove(note.id)
+            editors[note.id] = nil
+            if model.selected == note.id { model.selected = tabIDs.last }
+        }
+    }
+    @ViewBuilder func moveMenu(_ item:WorkspaceItem) -> some View {
+        Menu(L("移动到分组")) {
+            ForEach(destinations,id:\.self) { group in
+                Button(group == "未分组" ? L("未分组") : group) {
+                    _ = moveProject("pocketssh-item:"+item.id.uuidString,to:group)
+                }.disabled(group == item.group)
+            }
+        }
+    }
+    @ViewBuilder func newItems(_ group:String,shortcuts:Bool = false) -> some View {
+        Button { showNew=false; connecting = Host(name:"",address:"",user:"",port:22,group:group) } label: { HStack { Label(L("SSH 连接"),systemImage:"server.rack"); if shortcuts { Spacer(); Text("1").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("1"),modifiers:[]) : nil)
+        Button { showNew=false; postgresEditor = PostgresProfile(name:"",group:group == "未分组" ? "" : group,host:"",user:"",database:"") } label: { HStack { Label("PostgreSQL",systemImage:"cylinder"); if shortcuts { Spacer(); Text("2").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("2"),modifiers:[]) : nil)
+        Button { showNew=false; notePrompt = NotePrompt(group:group) } label: { HStack { Label(L("Markdown 便签"),systemImage:"note.text"); if shortcuts { Spacer(); Text("3").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("3"),modifiers:[]) : nil).disabled(!book.ready)
+    }
+    @ViewBuilder var projectMenu: some View {
+        newItems(defaultGroup,shortcuts:showNew)
+        Divider()
+        Button { showNew=false; notePrompt = NotePrompt(group:"",folder:true) } label: { Label(L("新建分组"),systemImage:"folder.badge.plus") }.disabled(!book.ready)
+    }
+    func moveProject(_ value:String,to group:String) -> Bool {
+        guard value.hasPrefix("pocketssh-item:"),let id = UUID(uuidString:String(value.dropFirst("pocketssh-item:".count))),
+              let row = connections.first(where: { $0.id == id }), row.group != group else { return false }
+        change {
+            switch row {
+            case .note(var n): n.group = group; n.touch(); try book.put(n)
+            case .ssh(var h): h.group = group; h.modified=Date(); try model.replaceHosts(model.hosts.map { $0.id == id ? h : $0 })
+            case .postgres(var p): p.group = group; try savePostgres(p)
+            }
+            collapsed.remove(group)
+            selectedHost=id
+        }
+        return true
+    }
+    func noteRow(_ note:MarkdownNote,match:String?) -> some View {
+        SidebarProjectRow(item:.note(note),selected:selectedHost == note.id,focused:treeFocused,directory:directoryMode,match:match) { EmptyView() }
+            .onTapGesture(count:2) { activate(note) }
+            .simultaneousGesture(TapGesture().onEnded { selectedHost = note.id; searchFocused = false; treeFocused = true })
+            .contextMenu {
+                Button(L("打开")) { activate(note) }
+                Button(L("重命名")) { notePrompt = NotePrompt(note:note,group:note.group) }
+                Button(L("复制便签")) {
+                    change { let copy = note.copy(suffix:L("副本")); try book.put(copy); activate(copy) }
+                }
+                Button(L("复制正文")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.text,forType:.string) }
+                Button(L("导出 Markdown…")) { exportNote(note.id) }
+                moveMenu(.note(note))
+                Divider()
+                Button(L("删除"),role:.destructive) { deleteNote(note) }
+            }
+    }
+    @ViewBuilder var noteTabs: some View {
+        ForEach(book.opened) { note in
+            WorkspaceTab(title:note.title,detail:note.group + " · Markdown",selected:model.selected == note.id,
+                         select:{ activate(note) },close:{ closeNote(note) }) {
+                Image(systemName:"note.text").foregroundStyle(Chrome.mint)
+            }.id(note.id)
+        }
+    }
+    @ViewBuilder var statusBar: some View {
+        HStack {
+            if let note = currentNote {
+                Text("Markdown")
+                Text(L("{0} 字",note.text.count)).monospacedDigit()
+                Spacer()
+                Text(note.modified,style:.time).monospacedDigit()
+                Text(!book.error.isEmpty ? L("保存失败") : book.dirty ? L("等待保存") : L("已保存"))
+                    .foregroundStyle(book.error.isEmpty ? Chrome.mint : Color.orange)
+            } else {
+                Spacer()
+                Text(currentDatabase == nil ? "SSH · UTF-8" : "PostgreSQL")
+                Divider().frame(height:12)
+                Text(L("{0} 个会话",model.tabs.count + model.postgresTabs.count))
+            }
         }
     }
 }

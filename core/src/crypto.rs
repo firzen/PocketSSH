@@ -33,7 +33,7 @@ fn derive(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
 }
 pub fn encrypt(clear: &[u8], password: &str) -> Result<Vec<u8>, String> {
     if clear.len() > MAX {
-        return Err("同步资料超过 8 MiB".into());
+        return Err("同步资料超过 32 MiB".into());
     }
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 24];
@@ -58,7 +58,7 @@ pub fn encrypt(clear: &[u8], password: &str) -> Result<Vec<u8>, String> {
     })
     .map_err(|_| "加密封装失败".into())
 }
-pub const MAX: usize = 8 * 1024 * 1024;
+pub const MAX: usize = 32 * 1024 * 1024;
 pub fn decrypt(bytes: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     if bytes.len() > MAX {
         return Err("远端资料过大".into());
@@ -86,6 +86,82 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>, Strin
         .map(Zeroizing::new)
         .map_err(|_| "加密密码错误或资料已损坏".into())
 }
+// V4 binary envelopes. Authenticate the format and the object class separately.
+// Index keys use the same password derivation as V3. Body keys are random and
+// live only in the authenticated index, so opening N notes needs just one KDF.
+const INDEX: &[u8] = b"PocketSSH:4:index:deflate01";
+const NOTE: &[u8] = b"PocketSSH:4:note:deflate01";
+const BAD: &str = "加密密码错误或资料已损坏";
+fn seal_v4(clear: &[u8], key: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>, String> {
+    let mut nonce = [0u8; 24];
+    OsRng.fill_bytes(&mut nonce);
+    let compressed = Zeroizing::new(miniz_oxide::deflate::compress_to_vec(clear, 4));
+    let ciphertext = XChaCha20Poly1305::new(key.into())
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &compressed,
+                aad,
+            },
+        )
+        .map_err(|_| BAD)?;
+    Ok([&nonce[..], &ciphertext].concat())
+}
+fn open_v4(
+    bytes: &[u8],
+    key: &[u8; 32],
+    aad: &[u8],
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    if bytes.len() < 40 || bytes.len() > MAX {
+        return Err(BAD.into());
+    }
+    let packed = Zeroizing::new(
+        XChaCha20Poly1305::new(key.into())
+            .decrypt(
+                XNonce::from_slice(&bytes[..24]),
+                Payload {
+                    msg: &bytes[24..],
+                    aad,
+                },
+            )
+            .map_err(|_| BAD)?,
+    );
+    miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, limit)
+        .map(Zeroizing::new)
+        .map_err(|_| BAD.into())
+}
+pub fn seal_index(clear: &[u8], password: &str) -> Result<Vec<u8>, String> {
+    if clear.len() > MAX {
+        return Err("同步资料超过 32 MiB".into());
+    }
+    let salt = rand::random::<[u8; 16]>();
+    let header = [INDEX, &salt].concat();
+    let sealed = seal_v4(clear, &*derive(password, &salt)?, &header)?;
+    if sealed.len() + header.len() > MAX {
+        return Err("加密后资料超过 32 MiB".into());
+    }
+    Ok([header, sealed].concat())
+}
+pub fn open_index(bytes: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    let n = INDEX.len() + 16;
+    if !bytes.starts_with(INDEX) || bytes.len() < n + 40 || bytes.len() > MAX {
+        return Err(BAD.into());
+    }
+    open_v4(
+        &bytes[n..],
+        &*derive(password, &bytes[INDEX.len()..n])?,
+        &bytes[..n],
+        MAX,
+    )
+}
+pub fn seal_note(bytes: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
+    seal_v4(bytes, key, NOTE)
+}
+pub fn open_note(bytes: &[u8], key: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>, String> {
+    open_v4(bytes, key, NOTE, 2 * 1024 * 1024)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

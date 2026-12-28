@@ -41,10 +41,57 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+// Allocate before queuing work so a cancel can also win before pg_open starts.
+// A ticket covers both attempts of the Android TLS fallback.
+#[derive(Default)]
+struct Opening {
+    cancel: tokio::sync::Notify,
+    database: std::sync::atomic::AtomicBool,
+}
+
+fn openings() -> &'static Mutex<HashMap<u64, Arc<Opening>>> {
+    static OPENINGS: OnceLock<Mutex<HashMap<u64, Arc<Opening>>>> = OnceLock::new();
+    OPENINGS.get_or_init(Default::default)
+}
+
 pub fn dispatch(op: &str, request: &Value) -> Result<Value, String> {
     let id = request["id"].as_u64().unwrap_or_default();
     match op {
-        "pg_open" => runtime().block_on(open(request)),
+        "pg_prepare" => {
+            let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
+            openings().lock().unwrap().insert(ticket, Arc::default());
+            Ok(json!({"id":ticket}))
+        }
+        "pg_stage" => {
+            let pending = openings().lock().unwrap();
+            let attempt = pending.get(&id).ok_or("连接已取消")?;
+            Ok(json!({"database":attempt.database.load(Ordering::Acquire)}))
+        }
+        "pg_abort" => {
+            if let Some(attempt) = openings().lock().unwrap().remove(&id) {
+                attempt.cancel.notify_one();
+            }
+            Ok(json!({}))
+        }
+        "pg_open" => {
+            let Some(ticket) = request["ticket"].as_u64() else {
+                return runtime().block_on(open(request, &Opening::default()));
+            };
+            let attempt = openings()
+                .lock()
+                .unwrap()
+                .get(&ticket)
+                .cloned()
+                .ok_or("连接已取消")?;
+            attempt.database.store(false, Ordering::Release);
+            runtime().block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = attempt.cancel.notified() => Err("连接已取消".into()),
+                    result = open(request, &attempt) => result,
+                }
+            })
+        }
         "pg_close" => {
             if let Some(session) = sessions().lock().unwrap().remove(&id) {
                 session.cancel.notify_one();
@@ -256,14 +303,16 @@ async fn preview(connection: &mut PgConnection, request: &Value) -> Result<Value
             escaped
         ));
     }
+    // Constraint keys exclude INCLUDE columns without relying on PostgreSQL 11's
+    // pg_index.indnkeyatts, which older servers reject with SQLSTATE 42703.
     let mut order = sqlx::query_scalar::<_, String>(
-        "SELECT a.attname::text FROM pg_catalog.pg_index i
-         JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+        "SELECT a.attname::text FROM pg_catalog.pg_constraint p
+         JOIN pg_catalog.pg_class c ON c.oid = p.conrelid
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-         CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(num, position)
+         CROSS JOIN LATERAL unnest(p.conkey) WITH ORDINALITY AS k(num, position)
          JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.num
-         WHERE i.indisprimary AND n.nspname = $1 AND c.relname = $2
-           AND k.position <= i.indnkeyatts AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+         WHERE p.contype = 'p' AND n.nspname = $1 AND c.relname = $2
+           AND has_column_privilege(c.oid, a.attnum, 'SELECT')
          ORDER BY k.position",
     )
     .bind(schema)
@@ -343,7 +392,7 @@ async fn cancellable_query(
     }).await.map_err(|_| "查询超时，连接已关闭".to_string())?
 }
 
-async fn open(request: &Value) -> Result<Value, String> {
+async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
     let field = |key: &str| request[key].as_str().unwrap_or("");
     let port = request["port"]
         .as_u64()
@@ -405,6 +454,7 @@ async fn open(request: &Value) -> Result<Value, String> {
     if request.get("ssh").is_some() {
         return Err("当前平台暂不支持数据库 SSH 隧道".into());
     }
+    attempt.database.store(true, Ordering::Release);
     let mut connection = tokio::time::timeout(
         Duration::from_secs(15),
         PgConnection::connect_with(&options),
@@ -516,6 +566,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelled_open_does_not_start_or_retry() {
+        let ticket = dispatch("pg_prepare", &json!({})).unwrap();
+        dispatch("pg_abort", &ticket).unwrap();
+        assert_eq!(
+            dispatch("pg_open", &json!({"ticket":ticket["id"]})).unwrap_err(),
+            "连接已取消"
+        );
+        assert!(dispatch("pg_stage", &ticket).is_err());
+    }
+
+    #[test]
+    fn cancel_during_database_handshake() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let ticket = dispatch("pg_prepare", &json!({})).unwrap();
+        let request = json!({"ticket":ticket["id"],"host":"127.0.0.1","port":port,"user":"test","database":"test"});
+        let worker = std::thread::spawn(move || dispatch("pg_open", &request));
+        let start = std::time::Instant::now();
+        let _socket = loop {
+            if let Ok(socket) = server.accept() {
+                break socket;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(dispatch("pg_stage", &ticket).unwrap()["database"], true);
+        dispatch("pg_abort", &ticket).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap_err(), "连接已取消");
+    }
+
+    #[test]
     #[ignore = "requires an isolated local PostgreSQL instance"]
     fn postgres_roundtrip_and_result_limit() {
         let port: u16 = std::env::var("POCKETSSH_TEST_PG_PORT")
@@ -587,6 +669,25 @@ mod tests {
         })).unwrap();
         assert_eq!(preview["rows"].as_array().unwrap().len(), 1);
         assert_eq!(preview["rows"][0][1].as_str().unwrap().chars().count(), 128);
+        // Primary-key order can differ from table column order. INCLUDE columns
+        // must not become ordering keys, and tables without a key still open.
+        dispatch("pg_query", &json!({"id":writer,"sql":
+            "CREATE TABLE preview_composite (a int, b int, payload text, PRIMARY KEY (b,a) INCLUDE (payload));
+             INSERT INTO preview_composite VALUES (1,2,'last'),(2,1,'first'),(1,1,'start');
+             CREATE TABLE preview_no_key (payload text);
+             INSERT INTO preview_no_key VALUES ('plain');"
+        })).unwrap();
+        let composite = dispatch("pg_preview", &json!({
+            "id":id,"schema":"public","table":"preview_composite"
+        })).unwrap();
+        assert_eq!(composite["rows"], json!([["1","1","start"],["2","1","first"],["1","2","last"]]));
+        let no_key = dispatch("pg_preview", &json!({
+            "id":id,"schema":"public","table":"preview_no_key"
+        })).unwrap();
+        assert_eq!(no_key["rows"], json!([["plain"]]));
+        dispatch("pg_query", &json!({"id":writer,"sql":
+            "DROP TABLE preview_composite, preview_no_key"
+        })).unwrap();
         dispatch(
             "pg_query",
             &json!({"id":writer,"sql":"DROP TABLE preview_test"}),

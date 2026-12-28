@@ -150,7 +150,7 @@ fn read_bytes(mut response: Response, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 fn read_json(response: Response) -> Result<Value, String> {
-    serde_json::from_slice(&read_bytes(response, 8 * 1024 * 1024)?)
+    serde_json::from_slice(&read_bytes(response, 32 * 1024 * 1024)?)
         .map_err(|_| "OneDrive 响应格式无效".into())
 }
 pub struct OneDrive {
@@ -275,6 +275,27 @@ fn hex_id(value: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 fn object_name(key: &str) -> Result<String, String> {
+    if let Some(name) = key.strip_prefix("PocketSSH/") {
+        if name == crate::workspace::v4::INDEX
+            || ["v4-note-", "v4-attachment-"].iter().any(|prefix| {
+                name.strip_prefix(prefix)
+                    .and_then(|v| v.strip_suffix(".enc"))
+                    .is_some_and(hex_id)
+            })
+        {
+            return Ok(name.to_string());
+        }
+    }
+    if let Some(id) = key
+        .strip_prefix("PocketSSH/attachment-")
+        .and_then(|s| s.strip_suffix(".enc"))
+        .filter(|id| hex_id(id))
+    {
+        return Ok(format!("attachment-{id}.enc"));
+    }
+    if key == "PocketSSH/workspace-v3.enc" {
+        return Ok("workspace-v3.enc".into());
+    }
     if key == "PocketSSH/workspace.enc" {
         return Ok("workspace.enc".into());
     }
@@ -301,6 +322,9 @@ fn object_name(key: &str) -> Result<String, String> {
     Err("OneDrive 同步对象名称无效".into())
 }
 fn object_key(name: &str) -> Result<Option<String>, String> {
+    if name == "workspace-v3.enc" {
+        return Ok(Some("PocketSSH/workspace-v3.enc".into()));
+    }
     if name == "workspace.enc" {
         return Ok(Some("PocketSSH/workspace.enc".into()));
     }
@@ -395,15 +419,15 @@ impl Objects for OneDrive {
             if !download.status().is_success() {
                 return Err("OneDrive 下载失败".into());
             }
-            read_bytes(download, 8 * 1024 * 1024)
+            read_bytes(download, 32 * 1024 * 1024)
         } else {
-            read_bytes(response, 8 * 1024 * 1024)
+            read_bytes(response, 32 * 1024 * 1024)
         }
     }
     #[cfg(test)]
     fn put(&self, key: &str, data: &[u8]) -> Result<(), String> {
-        if data.len() > 8 * 1024 * 1024 {
-            return Err("同步资料超过 8 MiB".into());
+        if data.len() > 32 * 1024 * 1024 {
+            return Err("同步资料超过 32 MiB".into());
         }
         let response = self.request(Method::PUT, &self.item_url(key)?, data)?;
         if !response.status().is_success() {
@@ -412,9 +436,26 @@ impl Objects for OneDrive {
         Ok(())
     }
 }
-impl crate::single::Store for OneDrive {
-    fn read_current(&self) -> Result<Option<crate::single::Current>, String> {
-        let content_url = self.item_url("PocketSSH/workspace.enc")?;
+impl OneDrive {
+    pub(crate) fn tag_named(&self, name: &str) -> Result<Option<String>, String> {
+        let url = self.item_url(&format!("PocketSSH/{name}"))?;
+        match self.request(
+            Method::GET,
+            url.strip_suffix(":/content")
+                .ok_or("OneDrive 对象地址无效")?,
+            &[],
+        ) {
+            Ok(response) => read_json(response)?["eTag"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(|s| Some(s.to_owned()))
+                .ok_or_else(|| "OneDrive 未返回 ETag，无法安全同步".into()),
+            Err(e) if e == "S3_OBJECT_NOT_FOUND" => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    pub(crate) fn read_named(&self, name: &str) -> Result<Option<crate::single::Current>, String> {
+        let content_url = self.item_url(&format!("PocketSSH/{name}"))?;
         let item_url = content_url
             .strip_suffix(":/content")
             .ok_or("OneDrive 对象地址无效")?;
@@ -443,7 +484,7 @@ impl crate::single::Store for OneDrive {
         if !response.status().is_success() {
             return Err("OneDrive 下载失败".into());
         }
-        let bytes = read_bytes(response, 8 * 1024 * 1024)?;
+        let bytes = read_bytes(response, 32 * 1024 * 1024)?;
         // Metadata and content must describe the same cloud edit, even if a
         // preauthenticated URL served the newest content during a concurrent write.
         let verified = read_json(self.request(Method::GET, item_url, &[])?)?;
@@ -452,8 +493,32 @@ impl crate::single::Store for OneDrive {
         }
         Ok(Some(crate::single::Current { etag, bytes }))
     }
-    fn write_current(&self, etag: Option<&str>, bytes: &[u8]) -> Result<(), String> {
-        let mut url = self.item_url("PocketSSH/workspace.enc")?;
+    pub(crate) fn delete_attachment(&self, name: &str) -> Result<(), String> {
+        let content = self.item_url(&format!("PocketSSH/{name}"))?;
+        let url = content
+            .strip_suffix(":/content")
+            .ok_or("OneDrive 对象地址无效")?;
+        let response = self.request(Method::DELETE, url, &[])?;
+        if !response.status().is_success() {
+            return Err("云端附件清理失败".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn write_named(
+        &self,
+        name: &str,
+        etag: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        self.write_checked(name, etag, bytes).map(|_| ())
+    }
+    pub(crate) fn write_checked(
+        &self,
+        name: &str,
+        etag: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        let mut url = self.item_url(&format!("PocketSSH/{name}"))?;
         let condition = if let Some(etag) = etag {
             ("if-match", etag)
         } else {
@@ -464,7 +529,23 @@ impl crate::single::Store for OneDrive {
         if !response.status().is_success() {
             return Err("OneDrive 上传失败".into());
         }
-        Ok(())
+        if !name.starts_with("v4-") {
+            return Ok(false);
+        }
+        // Graph may omit file hashes. An ETag alone never proves integrity.
+        let metadata = read_json(response).unwrap_or(Value::Null);
+        Ok(metadata["file"]["hashes"]["sha256Hash"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(&crate::storage::hash(bytes))))
+    }
+}
+
+impl crate::single::Store for OneDrive {
+    fn read_current(&self) -> Result<Option<crate::single::Current>, String> {
+        self.read_named("workspace.enc")
+    }
+    fn write_current(&self, etag: Option<&str>, bytes: &[u8]) -> Result<(), String> {
+        self.write_named("workspace.enc", etag, bytes)
     }
     fn legacy_hosts(&mut self, password: &str) -> Result<Vec<crate::sync::Host>, String> {
         self.select_current()?;
@@ -533,6 +614,24 @@ mod tests {
         assert!(object_name("../outside").is_err());
     }
     #[test]
+    fn unified_object_is_separate_from_legacy_workspace() {
+        for key in [
+            "workspace-v4.enc".to_string(),
+            format!("v4-note-{}.enc", "a".repeat(64)),
+            format!("v4-attachment-{}.enc", "b".repeat(64)),
+        ] {
+            assert_eq!(object_name(&format!("PocketSSH/{key}")).unwrap(), key);
+        }
+        assert!(object_name("PocketSSH/v4-note-../invalid.enc").is_err());
+        let name = object_name("PocketSSH/workspace-v3.enc").unwrap();
+        assert_eq!(name, "workspace-v3.enc");
+        assert_eq!(
+            object_key(&name).unwrap().as_deref(),
+            Some("PocketSSH/workspace-v3.enc")
+        );
+        assert_ne!(name, object_name("PocketSSH/workspace.enc").unwrap());
+    }
+    #[test]
     fn current_workspace_metadata_and_conditional_writes() {
         use crate::single::Store;
         use std::{
@@ -544,7 +643,7 @@ mod tests {
         let payload = rand::random::<[u8; 32]>().to_vec();
         let expected = payload.clone();
         let fixture = std::thread::spawn(move || {
-            for index in 0..7 {
+            for index in 0..8 {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(socket.try_clone().unwrap());
                 let mut first = String::new();
@@ -583,7 +682,7 @@ mod tests {
                 }
                 let(status,body)=match index {
                 0=>("404 Not Found",vec![]),
-                2|4=>("200 OK",serde_json::to_vec(&json!({"eTag":"current","@microsoft.graph.downloadUrl":format!("http://{address}/download")})).unwrap()),
+                2|4|7=>("200 OK",serde_json::to_vec(&json!({"eTag":"current","@microsoft.graph.downloadUrl":format!("http://{address}/download")})).unwrap()),
                 3=>("200 OK",expected.clone()),
                 5=>("412 Precondition Failed",vec![]),
                 _=>("200 OK",b"{}".to_vec()),
@@ -618,6 +717,10 @@ mod tests {
             "SYNC_CONFLICT"
         );
         store.write_current(Some(&current.etag), &payload).unwrap();
+        assert_eq!(
+            store.tag_named("workspace-v4.enc").unwrap().as_deref(),
+            Some("current")
+        );
         fixture.join().unwrap();
     }
     #[test]

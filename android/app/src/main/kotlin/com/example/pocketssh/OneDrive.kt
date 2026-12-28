@@ -3,7 +3,7 @@ package com.example.pocketssh
 import org.json.JSONObject
 
 /** All durable authentication material is encrypted by Vault. No browser tokens are logged. */
-class OneDrive(private val vault:Vault,private val call:(JSONObject)->JSONObject) {
+internal class OneDrive(private val vault:Vault,private val syncer:WorkspaceSync,private val call:(JSONObject)->JSONObject) {
     fun connected():Boolean = JSONObject(vault.read("onedrive-auth.v1") ?: "{}").optString("refresh_token").isNotEmpty()
     fun begin():String {
         val pending=call(JSONObject().put("op","onedrive_auth_begin").put("platform","android"))
@@ -18,7 +18,7 @@ class OneDrive(private val vault:Vault,private val call:(JSONObject)->JSONObject
         val auth=call(JSONObject().put("op","onedrive_auth_exchange").put("platform","android").put("callback",callback)
             .put("state",pending.getString("state")).put("verifier",pending.getString("verifier")))
         check(auth.optString("refresh_token").isNotEmpty()) { L("OneDrive 未返回续期授权，请重新登录") }
-        val test=call(JSONObject().put("op","onedrive_test").put("access_token",auth.getString("access_token")))
+        val test=call(JSONObject().put("op","onedrive_test").put("workspaceVersion",4).put("access_token",auth.getString("access_token")))
         auth.put("target",test.getString("target"))
         vault.write("onedrive-auth.v1",auth.toString())
     }
@@ -27,7 +27,7 @@ class OneDrive(private val vault:Vault,private val call:(JSONObject)->JSONObject
         if(vault.read("sync-provider.v1")=="onedrive") values["sync-provider.v1"]="none"
         vault.writeAll(values)
     }
-    fun sync(action:JSONObject,automatic:Boolean=false):JSONObject {
+    @Synchronized private fun authorize(action:JSONObject,automatic:Boolean):JSONObject {
         val auth=JSONObject(vault.read("onedrive-auth.v1") ?: "{}")
         val target=auth.optString("target")
         check(target.isNotEmpty() && auth.optString("refresh_token").isNotEmpty()) { L("请先登录 OneDrive") }
@@ -39,20 +39,23 @@ class OneDrive(private val vault:Vault,private val call:(JSONObject)->JSONObject
             vault.write("onedrive-auth.v1",auth.toString())
         }
         action.put("access_token",auth.getString("access_token")).put("target",target)
-        if(action.optString("op")!="onedrive_rebuild" && saved.optString("target")==target) saved.optJSONArray("baseline")?.let { action.put("baseline",it) }
-        if (action.optString("op") != "onedrive_test") {
-            addPostgresSyncInput(action,saved.takeIf {
-                it.optString("target")==target && action.optString("op")!="onedrive_rebuild"
-            },vault)
-        }
-        return call(action)
+        return saved
+    }
+    fun attachment(id:String):ByteArray {
+        val op=JSONObject().put("workspaceVersion",4).put("op","onedrive_attachment").put("attachment",id)
+        authorize(op,true)
+        return decode(call(op).getString("ciphertext"))
+    }
+    fun sync(action:JSONObject,automatic:Boolean=false):JSONObject {
+        val saved=authorize(action,automatic)
+        return syncer.run(action,saved.takeIf { it.optString("target")==action.getString("target") && action.optString("op")!="onedrive_rebuild" })
     }
     fun saveSuccess(result:JSONObject,password:String) {
         val config = JSONObject().put("target",result.getString("target"))
-            .put("baseline",result.getJSONArray("hosts")).put("password",password)
-        val updates = postgresSyncUpdates(result,config)
+            .put("password",password)
+        val updates = workspaceUpdates(result,config)
         vault.writeAll(updates + mapOf("onedrive-auto.v1" to config.toString(),
-            "sync-provider.v1" to "onedrive","hosts.v1" to result.getJSONArray("hosts").toString()))
+            "sync-provider.v1" to "onedrive","sync-password.v1" to password))
     }
     fun automaticConfig():JSONObject = JSONObject(vault.read("onedrive-auto.v1") ?: "{}")
 }

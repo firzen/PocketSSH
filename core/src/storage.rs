@@ -314,7 +314,7 @@ fn read_response(response: reqwest::blocking::Response) -> Result<Vec<u8>, Strin
         .read_to_end(&mut bytes)
         .map_err(|_| "读取 S3 响应失败")?;
     if bytes.len() > crate::crypto::MAX {
-        return Err("S3 对象超过 8 MiB".into());
+        return Err("S3 对象超过 32 MiB".into());
     }
     Ok(bytes)
 }
@@ -396,9 +396,23 @@ impl Objects for S3 {
     }
 }
 
-impl crate::single::Store for S3 {
-    fn read_current(&self) -> Result<Option<crate::single::Current>, String> {
-        let key = format!("{}/workspace.enc", self.config.prefix.trim_end_matches('/'));
+impl S3 {
+    pub(crate) fn tag_named(&self, name: &str) -> Result<Option<String>, String> {
+        let key = format!("{}/{name}", self.config.prefix.trim_end_matches('/'));
+        match self.response(Method::HEAD, &key, BTreeMap::new(), &[], None) {
+            Ok(response) => response
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.is_empty())
+                .map(|v| Some(v.to_owned()))
+                .ok_or_else(|| "存储未返回 ETag，无法安全同步".into()),
+            Err(e) if e == "S3_OBJECT_NOT_FOUND" => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    pub(crate) fn read_named(&self, name: &str) -> Result<Option<crate::single::Current>, String> {
+        let key = format!("{}/{name}", self.config.prefix.trim_end_matches('/'));
         let response = match self.response(Method::GET, &key, BTreeMap::new(), &[], None) {
             Ok(response) => response,
             Err(e) if e == "S3_OBJECT_NOT_FOUND" => return Ok(None),
@@ -416,13 +430,45 @@ impl crate::single::Store for S3 {
             bytes: read_response(response)?,
         }))
     }
-    fn write_current(&self, etag: Option<&str>, bytes: &[u8]) -> Result<(), String> {
-        let key = format!("{}/workspace.enc", self.config.prefix.trim_end_matches('/'));
+    pub(crate) fn delete_attachment(&self, name: &str) -> Result<(), String> {
+        let key = format!("{}/{name}", self.config.prefix.trim_end_matches('/'));
+        self.response(Method::DELETE, &key, BTreeMap::new(), &[], None)
+            .map(|_| ())
+    }
+    pub(crate) fn write_named(
+        &self,
+        name: &str,
+        etag: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        self.write_checked(name, etag, bytes).map(|_| ())
+    }
+    pub(crate) fn write_checked(
+        &self,
+        name: &str,
+        etag: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        let key = format!("{}/{name}", self.config.prefix.trim_end_matches('/'));
         let condition = etag
             .map(|value| ("if-match", value))
             .unwrap_or(("if-none-match", "*"));
-        self.response(Method::PUT, &key, BTreeMap::new(), bytes, Some(condition))
-            .map(|_| ())
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let response = self.response(Method::PUT, &key, BTreeMap::new(), bytes, Some(condition))?;
+        let checksum = response
+            .headers()
+            .get("x-amz-checksum-sha256")
+            .and_then(|v| v.to_str().ok());
+        Ok(checksum.is_some_and(|v| v == STANDARD.encode(Sha256::digest(bytes))))
+    }
+}
+
+impl crate::single::Store for S3 {
+    fn read_current(&self) -> Result<Option<crate::single::Current>, String> {
+        self.read_named("workspace.enc")
+    }
+    fn write_current(&self, etag: Option<&str>, bytes: &[u8]) -> Result<(), String> {
+        self.write_named("workspace.enc", etag, bytes)
     }
     fn legacy_hosts(&mut self, password: &str) -> Result<Vec<crate::sync::Host>, String> {
         self.select_current()?;
@@ -734,13 +780,23 @@ mod rebuild_tests {
 #[cfg(test)]
 mod single_transport_tests {
     use super::*;
-    use crate::single::Store;
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
     };
     #[test]
     fn conditional_workspace_reads_and_writes() {
+        check_object("workspace.enc");
+    }
+    #[test]
+    fn conditional_v3_reads_and_writes() {
+        check_object("workspace-v3.enc");
+    }
+    #[test]
+    fn conditional_v4_reads_and_writes() {
+        check_object("workspace-v4.enc");
+    }
+    fn check_object(name: &'static str) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let mut store = S3::new(S3Config {
@@ -757,12 +813,15 @@ mod single_transport_tests {
         let payload = rand::random::<[u8; 32]>().to_vec();
         let expected = payload.clone();
         let fixture = std::thread::spawn(move || {
-            for index in 0..5 {
+            for index in 0..6 {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(socket.try_clone().unwrap());
                 let mut first = String::new();
                 reader.read_line(&mut first).unwrap();
-                assert!(first.contains("/PocketSSH/workspace.enc"));
+                assert!(first.contains(&format!("/PocketSSH/{name}")));
+                if index == 5 {
+                    assert!(first.starts_with("HEAD "));
+                }
                 let mut headers = BTreeMap::new();
                 loop {
                     let mut line = String::new();
@@ -809,17 +868,23 @@ mod single_transport_tests {
                 socket.write_all(&body).unwrap();
             }
         });
-        assert!(store.read_current().unwrap().is_none());
-        store.write_current(None, &payload).unwrap();
-        let current = store.read_current().unwrap().unwrap();
+        assert!(store.read_named(name).unwrap().is_none());
+        store.write_named(name, None, &payload).unwrap();
+        let current = store.read_named(name).unwrap().unwrap();
         assert_eq!(current.bytes, payload);
         assert_eq!(
             store
-                .write_current(Some("\"stale\""), &payload)
+                .write_named(name, Some("\"stale\""), &payload)
                 .unwrap_err(),
             "SYNC_CONFLICT"
         );
-        store.write_current(Some(&current.etag), &payload).unwrap();
+        store
+            .write_named(name, Some(&current.etag), &payload)
+            .unwrap();
+        assert_eq!(
+            store.tag_named(name).unwrap().as_deref(),
+            Some("\"current\"")
+        );
         fixture.join().unwrap();
     }
 }

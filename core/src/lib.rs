@@ -10,6 +10,7 @@ mod single;
 mod ssh;
 mod storage;
 mod sync;
+mod workspace;
 mod zmodem;
 use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
@@ -40,11 +41,16 @@ fn dispatch(request: &str) -> Result<Value, String> {
     let op = value["op"].as_str().ok_or("缺少操作")?;
     let id = value["id"].as_u64().unwrap_or(0);
     let text = |key: &str| value[key].as_str().unwrap_or("");
+    if value
+        .get("workspaceVersion")
+        .is_some_and(|v| v != 3 && v != 4)
+    {
+        return Err("工作区包含新版格式，请升级 PocketSSH 后再同步".into());
+    }
     match op {
         #[cfg(feature = "database")]
-        "pg_open" | "pg_query" | "pg_objects" | "pg_preview" | "pg_close" | "pg_cancel" => {
-            database::dispatch(op, &value)
-        }
+        "pg_prepare" | "pg_stage" | "pg_abort" | "pg_open" | "pg_query" | "pg_objects"
+        | "pg_preview" | "pg_close" | "pg_cancel" => database::dispatch(op, &value),
         "vault_encrypt" | "vault_decrypt" => {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if text("password").chars().count() < 6 {
@@ -58,7 +64,7 @@ fn dispatch(request: &str) -> Result<Value, String> {
             let bytes = if op == "vault_encrypt" {
                 let encrypted = Zeroizing::new(crypto::encrypt(&data, text("password"))?);
                 if encrypted.len() > crypto::MAX {
-                    return Err("本机加密资料超过 8 MiB，未保存".into());
+                    return Err("本机加密资料超过 32 MiB，未保存".into());
                 }
                 encrypted
             } else {
@@ -108,11 +114,29 @@ fn dispatch(request: &str) -> Result<Value, String> {
             text("verifier"),
         ),
         "onedrive_auth_refresh" => onedrive::refresh(text("refresh_token")),
-        "onedrive_test" | "onedrive_sync" | "onedrive_rebuild" => {
+        "onedrive_attachment" | "onedrive_test" | "onedrive_sync" | "onedrive_rebuild" => {
             let mut store = onedrive::OneDrive::new(text("access_token"))?;
             let target = store.target.clone();
             if !text("target").is_empty() && text("target") != target {
                 return Err("OneDrive 账号已变化，请重新登录并手动同步".into());
+            }
+            if op == "onedrive_attachment" {
+                return workspace::transfer(&store, &value);
+            }
+            if value["workspaceVersion"] == 4 {
+                let mut result = workspace::v4::dispatch(&store, &value)?;
+                result["target"] = json!(target);
+                return Ok(result);
+            }
+            if value["workspaceVersion"] == 3 {
+                if op == "onedrive_test" {
+                    return Ok(
+                        json!({"target":target,"count":usize::from(workspace::Object::read(&store)?.is_some())}),
+                    );
+                }
+                let mut result = workspace::sync(&store, &value)?;
+                result["target"] = json!(target);
+                return Ok(result);
             }
             if op == "onedrive_test" {
                 use single::Store;
@@ -143,10 +167,26 @@ fn dispatch(request: &str) -> Result<Value, String> {
             result["target"] = json!(target);
             Ok(result)
         }
-        "s3_test" | "sync" | "sync_rebuild" => {
+        "s3_attachment" | "s3_test" | "sync" | "sync_rebuild" => {
             let config: storage::S3Config =
                 serde_json::from_value(value["config"].clone()).map_err(|_| "S3 配置无效")?;
             let mut s3 = storage::S3::new(config)?;
+            if op == "s3_attachment" {
+                return workspace::transfer(&s3, &value);
+            }
+            if value["workspaceVersion"] == 4 {
+                let result = workspace::v4::dispatch(&s3, &value)?;
+
+                return Ok(result);
+            }
+            if value["workspaceVersion"] == 3 {
+                if op == "s3_test" {
+                    return Ok(
+                        json!({"count":usize::from(workspace::Object::read(&s3)?.is_some())}),
+                    );
+                }
+                return workspace::sync(&s3, &value);
+            }
             if op == "s3_test" {
                 use single::Store;
                 let count = usize::from(s3.read_current()?.is_some());
@@ -194,13 +234,11 @@ fn rebuild_suggested(error: &str) -> bool {
         error,
         "加密密码错误或资料已损坏"
             | "加密格式无效"
-            | "不支持的加密格式"
             | "盐无效"
             | "密文无效"
             | "远端版本摘要不匹配"
             | "远端资料格式无效"
             | "云端资料格式无效"
-            | "不支持的资料版本"
             | "远端版本链不完整"
             | "远端版本链无有效末端"
             | "同步空间索引损坏，普通同步已停止"
@@ -270,19 +308,18 @@ mod error_tests {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let password = STANDARD.encode(rand::random::<[u8; 24]>());
         let request = serde_json::json!({"op":"vault_encrypt", "password":password,
-            "bytes":STANDARD.encode(vec![0u8; 6 * 1024 * 1024])});
+            "bytes":STANDARD.encode(vec![0u8; 24 * 1024 * 1024])});
         assert!(super::dispatch(&request.to_string()).is_err());
     }
     #[test]
     fn only_incompatible_remote_data_suggests_rebuild() {
-        for error in [
-            "加密密码错误或资料已损坏",
-            "不支持的资料版本",
-            "远端版本摘要不匹配",
-        ] {
+        for error in ["加密密码错误或资料已损坏", "远端版本摘要不匹配"] {
             assert!(super::rebuild_suggested(error));
         }
         for error in [
+            "不支持的资料版本",
+            "不支持的加密格式",
+            "工作区包含新版格式，请升级 PocketSSH 后再同步",
             "S3 网络请求失败，请检查连接和地址",
             "S3 请求失败（HTTP 403），请检查地址、Region 和权限",
             "请自行输入至少 6 个字符的加密密码",

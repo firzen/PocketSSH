@@ -209,7 +209,7 @@ pub fn synchronize_workspace(
         );
         let bytes = crypto::encrypt(&clear, password)?;
         if bytes.len() > crypto::MAX {
-            return Err("加密后资料超过 8 MiB".into());
+            return Err("加密后资料超过 32 MiB".into());
         }
         match store.write_current(current.as_ref().map(|value| value.etag.as_str()), &bytes) {
             Err(error) if error == "SYNC_CONFLICT" => continue,

@@ -8,6 +8,8 @@ struct TerminalHistory: View {
     @State private var matches: [NSRange] = []
     @State private var position = 0
     @State private var loading = true
+    @State private var fallback = false
+    @State private var attempt = 0
     @FocusState private var focused: Bool
 
     private func search() {
@@ -46,15 +48,24 @@ struct TerminalHistory: View {
                 Button { move(1) } label: { Image(systemName:"chevron.down") }
                     .keyboardShortcut("g").help(L("下一个匹配项"))
             }
+            if fallback {
+                HStack {
+                    Text(L("历史记录读取失败，当前仅显示屏幕内容")).foregroundStyle(.orange)
+                    Spacer()
+                    Button(L("重试")) { loading = true; attempt += 1 }.disabled(loading)
+                }
+            }
             HistoryText(text:text,hit:matches.indices.contains(position) ? matches[position] : nil)
-                .overlay { if loading { ProgressView() } }
+                .overlay { if loading { DelayedProgress() } }
         }.padding(16).frame(width:720,height:460)
-        .task {
+        .task(id:attempt) {
             focused = true
             let id = session.handle
             let lines = await Task.detached {
                 (try? Core.call(["op":"history","id":id]))?["lines"] as? [String]
             }.value
+            guard !Task.isCancelled else { return }
+            fallback = lines == nil
             text = lines?.joined(separator:"\n") ?? session.snapshot["text"] as? String ?? ""
             loading = false
             search()

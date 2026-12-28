@@ -74,13 +74,15 @@ final class MainWindowSizeAnchor: NSView {
 struct SessionWindowShortcuts: NSViewRepresentable {
     var closeSession: () -> Bool
     var switchSession: (Int) -> Void
+    var focusSearch: () -> Void
     func makeNSView(context: Context) -> SessionShortcutAnchor { SessionShortcutAnchor() }
-    func updateNSView(_ view: SessionShortcutAnchor, context: Context) { view.closeSession = closeSession; view.switchSession = switchSession }
+    func updateNSView(_ view: SessionShortcutAnchor, context: Context) { view.closeSession = closeSession; view.switchSession = switchSession; view.focusSearch = focusSearch }
     static func dismantleNSView(_ view: SessionShortcutAnchor, coordinator: ()) { view.stopMonitoring() }
 }
 final class SessionShortcutAnchor: NSView {
     var closeSession: () -> Bool = { false }
     var switchSession: (Int) -> Void = { _ in }
+    var focusSearch: () -> Void = {}
     private var monitor: Any?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -99,7 +101,10 @@ final class SessionShortcutAnchor: NSView {
             switchSession(flags.contains(.shift) ? -1 : 1)
             return true
         }
-        guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" else { return false }
+        guard flags == .command else { return false }
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if key == "k" { focusSearch(); return true }
+        guard key == "w" else { return false }
         if !closeSession() { window.performClose(nil) }
         return true
     }
@@ -137,4 +142,25 @@ final class SettingsShortcutAnchor: NSView {
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
     }
     deinit { stopMonitoring() }
+}
+
+@MainActor
+enum SessionConfirmation {
+    static func run(_ alert: NSAlert, action: String) -> Bool {
+        let confirm = alert.addButton(withTitle:action)
+        let cancel = alert.addButton(withTitle:L("取消"))
+        confirm.keyEquivalent = "\r"
+        cancel.keyEquivalent = "\u{1b}"
+        let panel = alert.window
+        panel.initialFirstResponder = confirm
+        panel.defaultButtonCell = confirm.cell as? NSButtonCell
+        NSApp.activate()
+        // The menu or terminal can still own focus until the modal loop starts.
+        RunLoop.main.perform(inModes:[.modalPanel]) { [weak panel, weak confirm] in
+            guard let panel, let confirm, NSApp.modalWindow === panel else { return }
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(confirm)
+        }
+        return alert.runModal() == .alertFirstButtonReturn
+    }
 }

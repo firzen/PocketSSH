@@ -84,7 +84,7 @@ struct AboutView: View {
                 VStack(alignment:.leading,spacing:12) {
                     Label(L("版本更新"),systemImage:"arrow.down.circle").font(.headline)
                     HStack(spacing:8) {
-                        if release.checking { ProgressView().controlSize(.small) }
+                        if release.checking { DelayedProgress().controlSize(.small) }
                         Text(L(release.status)).font(.subheadline).foregroundStyle(Chrome.secondary)
                         if let version = release.latestVersion { Text(version).font(.subheadline.bold()) }
                     }.fixedSize(horizontal:false,vertical:true)

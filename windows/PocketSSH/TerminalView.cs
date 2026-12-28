@@ -8,7 +8,7 @@ internal sealed class TerminalView : FrameworkElement
 {
     public ulong Session { get; }
     public bool Closed { get; private set; }
-    public void Disconnect() { if (Closed) return; Core.Call(new { op = "close", id = Session }); Closed = true; InvalidateVisual(); }
+    public void Disconnect() { if (Closed) return; Core.Call(new { op = "close", id = Session }); Closed = true; LastError = null; StatusChanged?.Invoke(); InvalidateVisual(); }
     public ulong Revision { get; private set; }
     public JsonElement Frame { get; private set; }
     private double cellWidth = 9, cellHeight = 19;
@@ -19,17 +19,36 @@ internal sealed class TerminalView : FrameworkElement
         TextInput += (_, e) => { Send(e.Text); e.Handled = true; };
         PreviewKeyDown += KeyInput;
         MouseDown += (_, _) => Focus();
-        MouseWheel += (_, e) => { Run(new { op = "scroll", id = Session, lines = e.Delta > 0 ? 3 : -3 }); e.Handled = true; };
+        MouseWheel += (_, e) => { Run(new { op = "scroll", id = Session, lines = e.Delta > 0 ? 3 : -3 }, "滚动"); e.Handled = true; };
         SizeChanged += (_, _) => Resize();
         InputMethod.SetIsInputMethodEnabled(this, true);
     }
     public void Update(JsonElement frame) { Frame = frame; Revision = frame.GetProperty("revision").GetUInt64(); InvalidateVisual(); }
-    private void Run(object request) { try { if (!Closed) Core.Call(request); } catch (Exception ex) { ToolTip = ex.Message; } }
-    private void Send(string text, bool key = false, bool paste = false) => Run(new { op = "input", id = Session, text, key, paste });
+    public event Action? StatusChanged;
+    public string? LastError { get; private set; }
+    private string? failedOperation;
+    private void Run(object request, string operation)
+    {
+        if (Closed) return;
+        try
+        {
+            Core.Call(request);
+            if (failedOperation != operation) return;
+            LastError = null;
+            failedOperation = null;
+        }
+        catch (Exception ex)
+        {
+            LastError = operation + "失败 · " + ex.Message;
+            failedOperation = operation;
+        }
+        StatusChanged?.Invoke();
+    }
+    private void Send(string text, bool key = false, bool paste = false) => Run(new { op = "input", id = Session, text, key, paste }, "输入");
     private void Resize()
     {
         int r = Math.Clamp((int)(ActualHeight / cellHeight), 2, 120), c = Math.Clamp((int)(ActualWidth / cellWidth), 10, 300);
-        if (r == rows && c == cols) return; rows = r; cols = c; Run(new { op = "resize", id = Session, rows, cols });
+        if (r == rows && c == cols) return; rows = r; cols = c; Run(new { op = "resize", id = Session, rows, cols }, "调整终端尺寸");
     }
     private void KeyInput(object sender, KeyEventArgs e)
     {
@@ -62,9 +81,9 @@ internal sealed class TerminalView : FrameworkElement
     }
     protected override void OnRender(DrawingContext dc)
     {
-        base.OnRender(dc); dc.DrawRectangle(Brush(0x12151c), null, new Rect(RenderSize));
+        base.OnRender(dc); dc.DrawRectangle((System.Windows.Media.Brush)FindResource("TerminalBackground"), null, new Rect(RenderSize));
         var typeface = new Typeface("Cascadia Mono, Consolas, Microsoft YaHei UI");
-        var measure = new FormattedText("M", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 15, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        var measure = new FormattedText("M", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 15, (System.Windows.Media.Brush)FindResource("Primary"), VisualTreeHelper.GetDpi(this).PixelsPerDip);
         cellWidth = measure.WidthIncludingTrailingWhitespace; cellHeight = Math.Ceiling(measure.Height); Resize();
         if (Frame.ValueKind != JsonValueKind.Object) return;
         foreach (var cell in Frame.GetProperty("cells").EnumerateArray())
@@ -81,7 +100,7 @@ internal sealed class TerminalView : FrameworkElement
         if (!Frame.GetProperty("hideCursor").GetBoolean())
         {
             var cursor = Frame.GetProperty("cursor");
-            dc.DrawRectangle(null, new Pen(Brushes.LightGray, 1), new Rect(cursor[1].GetInt32() * cellWidth, cursor[0].GetInt32() * cellHeight, cellWidth, cellHeight));
+            dc.DrawRectangle(null, new Pen((System.Windows.Media.Brush)FindResource("Primary"), 1), new Rect(cursor[1].GetInt32() * cellWidth, cursor[0].GetInt32() * cellHeight, cellWidth, cellHeight));
         }
     }
     private static SolidColorBrush Brush(uint color) => new(Color.FromRgb((byte)(color >> 16), (byte)(color >> 8), (byte)color));

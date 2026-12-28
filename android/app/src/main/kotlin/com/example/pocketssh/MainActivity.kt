@@ -100,11 +100,25 @@ class MainActivity : Activity() {
         }
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         vault = Vault(this)
-        oneDrive = OneDrive(vault) { core(it) }
+        images=NoteImages(java.io.File(filesDir,"attachments"))
+        syncer=WorkspaceSync(vault::read,images,::core)
+        oneDrive = OneDrive(vault,syncer) { core(it) }
+        // WebView requests images off the UI thread, only on first display.
+        images.fetch={ id ->
+            when(vault.read("sync-provider.v1")) {
+                "onedrive" -> oneDrive.attachment(id)
+                "s3" -> {
+                    val config=JSONObject(requireNotNull(vault.read("autosync.v1"))).getJSONObject("config")
+                    decode(core(request("s3_attachment").put("workspaceVersion",4).put("config",config)
+                        .put("attachment",id)).getString("ciphertext"))
+                }
+                else -> error(L("附件缺失或损坏"))
+            }
+        }
         postgres = PostgresWorkspace(this,vault,::core,{ hosts },{ trusted },
-            { if (light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme }, { renderHosts() }) { vaultReady && !syncBusy }
+            { if (light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme }, { renderHosts();changed() }) { vaultReady && !syncBusy }
         zmodem = ZmodemTransfers(this,{core(it)},{notice(it)})
-        try { hosts = JSONArray(vault.read("hosts.v1") ?: "[]");trusted = JSONObject(vault.read("trust.v1") ?: "{}") }
+        try { readWorkspace();hosts = JSONArray(vault.read("hosts.v1") ?: "[]");trusted = JSONObject(vault.read("trust.v1") ?: "{}") }
         catch (_:Exception) { vaultReady = false;notice(L("安全存储读取失败，禁止覆盖已有资料；仍可取消保存后临时连接。")) }
         buildWorkspace()
         handler.post(poller)
@@ -137,7 +151,7 @@ class MainActivity : Activity() {
                 addView(label(title,12f,secondary).apply {gravity=android.view.Gravity.CENTER;setPadding(0,dp(4),0,0)},LinearLayout.LayoutParams(-2,-2))
             }
         }
-        hostNavigation=item(L("主机"),R.drawable.ic_hosts) { showHosts() }
+        hostNavigation=item(L("工作区"),R.drawable.ic_hosts) { showHosts() }
         sessionNavigation=item(L("会话"),R.drawable.ic_terminal) { (lastSession?.takeIf { it in sessions } ?: sessions.lastOrNull())?.let { showSession(it) } ?: showEmptySession() }
         navigation.addView(hostNavigation,LinearLayout.LayoutParams(0,dp(60),1f).apply {rightMargin=dp(16)})
         navigation.addView(sessionNavigation,LinearLayout.LayoutParams(0,dp(60),1f).apply {leftMargin=dp(16)})
@@ -200,92 +214,271 @@ class MainActivity : Activity() {
             selected=null;rebuildTabs();(content.parent as View).visibility=View.GONE
         }
     }
-    private fun newConnection() {
-        AlertDialog.Builder(this).setTitle(L("新建连接")).setItems(arrayOf("SSH","PostgreSQL")) { _, index ->
-            if (index == 0) connectDialog(null,null) else postgres.edit(null)
+    private lateinit var workspaceSearch:EditText
+    private lateinit var syncer:WorkspaceSync
+    private lateinit var images:NoteImages
+    private var noteEditor:NoteEditor?=null
+    private var notes=JSONArray()
+    private var groups=setOf<String>()
+    private var syncLabel:TextView?=null
+    private var syncCaption=""
+        set(value) { field=value;syncLabel?.text=value }
+    private var pendingSync=false
+    private val deferredSync=Runnable {
+        if(noteEditor==null && settingsWindow==null && !syncBusy) automaticSync(false)
+        else if(pendingSync && !destroyed) changed()
+    }
+    private fun changed() {
+        pendingSync=true
+        handler.removeCallbacks(deferredSync)
+        handler.postDelayed(deferredSync,1800)
+    }
+    private fun readWorkspace() {
+        val records=JSONArray(vault.read(NOTES) ?: "[]")
+        val folders=JSONArray(vault.read(GROUPS) ?: "[]").strings()
+        val keys=imageKeys(records)
+        notes=records
+        groups=folders
+        images.prune(keys.keys)
+    }
+    private fun available():Boolean {
+        if(!vaultReady) notice(L("安全存储尚未成功读取，禁止覆盖已有资料"))
+        else if(syncBusy) notice(L("同步正在进行，请稍后重试"))
+        return vaultReady && !syncBusy
+    }
+    private fun storeNote(note:JSONObject,remove:Boolean=false) {
+        check(vaultReady && !syncBusy)
+        val next=JSONArray(notes.records().filter { it.getString("id")!=note.getString("id") })
+        if(!remove) next.put(note)
+        val keys=imageKeys(next)
+        val removed=imageKeys(notes).keys - keys.keys
+        vault.write(NOTES,next.toString())
+        notes=next
+        removed.forEach(images::remove)
+        if(noteEditor==null) { images.prune(keys.keys);renderHosts();changed() }
+    }
+    private fun openNote(note:JSONObject) {
+        if(!available()) return
+        noteEditor=NoteEditor(this,JSONObject(note.toString()),images,imageKeys(notes),light,::storeEditedNote) {
+            noteEditor=null
+            images.prune(imageKeys(notes).keys)
+            if(it) {
+                refreshWorkspaceRows()
+                changed()
+            }
+        }.also { it.show() }
+    }
+    private fun storeEditedNote(note:JSONObject) = storeNote(note)
+    private fun noteDetails(group:String,existing:JSONObject?=null) {
+        if(!available()) return
+        val form=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),0) }
+        val name=EditText(this).apply { hint=L("名称");isSingleLine=true;setText(existing?.optString("title").orEmpty()) }
+        val folder=EditText(this).apply { hint=L("分组");isSingleLine=true;setText(group.takeUnless { it=="未分组" }.orEmpty()) }
+        form.addView(name);form.addView(folder)
+        val dialog=AlertDialog.Builder(this).setTitle(L("Markdown 便签")).setView(form)
+            .setNegativeButton(L("取消"),null).setPositiveButton(L("保存"),null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if(name.text.isBlank()) { name.error=L("名称");return@setOnClickListener }
+            if(!available()) return@setOnClickListener
+            val note=if(existing==null) JSONObject().put("id",newID()).put("text","") else JSONObject(existing.toString())
+            note.put("title",name.text.toString().trim()).put("group",folder.text.toString().trim().ifBlank { "未分组" }).touch()
+            try { storeNote(note);dialog.dismiss();if(existing==null) openNote(note) }
+            catch(_:Exception) { notice(L("便签保存失败")) }
+        }
+    }
+    private fun changeFolder(from:String?,to:String?) {
+        if(!available()) return
+        try {
+            fun move(records:JSONArray):JSONArray {
+                val copy=JSONArray(records.toString())
+                if(from!=null) for(item in copy.records()) if(item.folder()==from) item.put("group",to ?: "未分组").touch()
+                return copy
+            }
+            val ssh=move(hosts)
+            val pg=move(JSONArray(vault.read(POSTGRES_ACCOUNT) ?: "[]"))
+            val markdown=move(notes)
+            val folders=groups.toMutableSet()
+            if(from!=null) folders.remove(from)
+            if(to!=null) folders.add(to)
+            vault.writeAll(mapOf(GROUPS to JSONArray(folders).toString(),"hosts.v1" to ssh.toString(),
+                POSTGRES_ACCOUNT to pg.toString(),NOTES to markdown.toString()))
+            groups=folders;hosts=ssh;notes=markdown
+            renderHosts();changed()
+        } catch(_:Exception) { notice(L("保存失败")) }
+    }
+    private fun folderDialog(from:String?=null) {
+        val input=EditText(this).apply { isSingleLine=true;setText(from.orEmpty());selectAll() }
+        val dialog=AlertDialog.Builder(this).setTitle(if(from==null) L("新建分组") else L("重命名分组"))
+            .setView(input).setNegativeButton(L("取消"),null).setPositiveButton(L("保存"),null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val name=input.text.toString().trim()
+            val taken=groups + (hosts.records()+postgres.connections()+notes.records()).map { it.folder() }
+            if(name.isBlank() || name=="未分组" || (name!=from && name in taken)) { input.error=L("请输入新的分组名称");return@setOnClickListener }
+            if(name!=from) changeFolder(from,name)
+            dialog.dismiss()
+        }
+    }
+    private fun newConnection(group:String="") {
+        val initial=group.takeUnless { it=="未分组" }.orEmpty()
+        AlertDialog.Builder(this).setTitle(L("新建项目")).setItems(arrayOf("SSH","PostgreSQL",L("Markdown 便签"),L("新建分组"))) { _, index ->
+            when(index) {
+                0 -> connectDialog(null,null,initialGroup=initial)
+                1 -> postgres.edit(null,initial)
+                2 -> noteDetails(initial)
+                else -> folderDialog()
+            }
         }.show()
     }
 
+    override fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean {
+        if(event.action==android.view.KeyEvent.ACTION_DOWN && event.keyCode==android.view.KeyEvent.KEYCODE_K &&
+            (event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && ::workspaceSearch.isInitialized) {
+            if(hostPane.visibility!=View.VISIBLE) showHosts()
+            workspaceSearch.requestFocus();workspaceSearch.selectAll()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
     private fun pageHeading(title:String) = LinearLayout(this).apply {
         gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(20),dp(12),dp(20),dp(16))
         addView(label(title,28f).apply {setTypeface(null,Typeface.BOLD);setPadding(0,0,0,0)},LinearLayout.LayoutParams(0,dp(48),1f))
         addView(roundIcon(L("设置"),R.drawable.ic_settings) {settingsDialog()},LinearLayout.LayoutParams(dp(48),dp(48)).apply {rightMargin=dp(10)})
         addView(roundIcon(L("新建连接"),R.drawable.ic_add,true) {newConnection()},LinearLayout.LayoutParams(dp(48),dp(48)))
     }
+    // A note save and the subsequent sync both change the rows. Keep the same
+    // ScrollView, search field and folded search groups across those updates.
+    private lateinit var refreshWorkspaceRows:()->Unit
     private fun renderHosts() {
         hostPane.removeAllViews()
-        hostPane.addView(pageHeading(L("连接")))
-        val profiles = postgres.connections()
-        val search=EditText(this).apply {
-            hint=L("搜索连接或分组");setText(hostQuery);setTextColor(primary);setHintTextColor(secondary);setTag(R.id.preference_base_size,14f);textSize=14f*interfaceScale;isSingleLine=true
-            setPadding(dp(14),0,dp(14),0);background=surface(panel,12)
-            val icon=getDrawable(R.drawable.ic_search)!!.mutate().apply {setTint(secondary);setBounds(0,0,dp(20),dp(20))}
-            setCompoundDrawablesRelative(icon,null,null,null);compoundDrawablePadding=dp(10)
+        fun currentProjects()=hosts.records().mapIndexed { i,h->Project(i,h) } +
+            postgres.connections().map { Project(-1,it) } + notes.records().map { Project(-2,it) }
+        var projects=currentProjects()
+        fun currentFolders()=(groups + projects.map { it.folder }).sortedWith(folderOrder)
+        var folders=currentFolders()
+        val directory=preferences.getBoolean("directory",true)
+        fun action(title:String,text:String,run:(View)->Unit)=label(text,20f,secondary).apply {
+            contentDescription=title;gravity=android.view.Gravity.CENTER;setPadding(0,0,0,0)
+            layoutParams=LinearLayout.LayoutParams(dp(48),dp(48));setOnClickListener(run)
         }
-        hostPane.addView(search,LinearLayout.LayoutParams(-1,dp(48)).apply { setMargins(dp(20),0,dp(20),dp(8)) })
-        val list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(4),dp(20),dp(16)) }
+        val header=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(6),0,dp(6),0) }
+        header.addView(label(L("工作区"),18f).apply {setTypeface(null,Typeface.BOLD)},LinearLayout.LayoutParams(0,-2,1f))
+        header.addView(action(L("新建项目"),"＋") { newConnection() })
+        header.addView(action(L("工作区选项"),"⋯") { anchor ->
+            PopupMenu(this,anchor).apply {
+                for((flag,text) in listOf(true to L("目录模式"),false to L("详细模式"))) {
+                    menu.add(text).apply { isCheckable=true;isChecked=directory==flag;setOnMenuItemClickListener {
+                        preferences.edit().putBoolean("directory",flag).apply();renderHosts();true
+                    } }
+                }
+                menu.add(L("全部展开")).setOnMenuItemClickListener { collapsedGroups.clear();renderHosts();true }
+                menu.add(L("全部折叠")).setOnMenuItemClickListener { collapsedGroups.addAll(folders);renderHosts();true }
+            }.show()
+        })
+        hostPane.addView(header)
+        val search=EditText(this).apply {
+            hint=L("搜索项目、分组或便签正文");setText(hostQuery);setTextColor(primary);setHintTextColor(secondary)
+            setTag(R.id.preference_base_size,14f);textSize=14f*interfaceScale;isSingleLine=true
+            setPadding(dp(12),0,dp(12),0);background=surface(panel,8)
+            val icon=getDrawable(R.drawable.ic_search)!!.mutate().apply {setTint(secondary);setBounds(0,0,dp(18),dp(18))}
+            setCompoundDrawablesRelative(icon,null,null,null);compoundDrawablePadding=dp(8)
+        }
+        workspaceSearch=search
+        hostPane.addView(search,LinearLayout.LayoutParams(-1,dp(44)).apply { setMargins(dp(12),dp(4),dp(12),dp(4)) })
+        val list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(8),0,dp(8),dp(16)) }
+        val searchCollapsed=mutableSetOf<String>()
         fun render(query:String) {
             list.removeAllViews()
-            val connections = (0 until hosts.length()).map { it to hosts.getJSONObject(it) } +
-                profiles.map { -1 to it }
-            val filtered=connections.filter { (index,h)->
-                query.isBlank() || (index == -1 && "PostgreSQL".contains(query,true)) || listOf("name","address","host","database","user","group").any { h.optString(it).contains(query,true) }
-            }
-            for((group,items) in filtered.groupBy { it.second.optString("group").ifBlank { "未分组" } }.toSortedMap()) {
-                val collapsed=query.isBlank() && group in collapsedGroups
-                list.addView(label("${if(collapsed) "▸" else "▾"}  ${if(group=="未分组") L("未分组") else group}",14f).apply {
-                    setTypeface(null,Typeface.BOLD);setPadding(dp(2),dp(12),0,dp(10))
-                    isClickable=true;setOnClickListener { if(!collapsedGroups.add(group)) collapsedGroups.remove(group);render(search.text.toString()) }
+            val filtered=projects.filter { it.matches(query) }.groupBy { it.folder }
+            val visible=folders.filter { query.isBlank() || it.contains(query,true) || it in filtered }
+            for(group in visible) {
+                val items=filtered[group].orEmpty()
+                val folded=if(query.isBlank()) collapsedGroups else searchCollapsed
+                val collapsed=group in folded
+                val heading=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
+                val title=if(group=="未分组") L("未分组") else group
+                heading.addView(label((if(collapsed) "▸  " else "▾  ")+title+"  "+items.size,14f).apply {
+                    setTypeface(null,Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
+                },LinearLayout.LayoutParams(0,-2,1f))
+                heading.setOnClickListener { if(!folded.add(group)) folded.remove(group);render(query) }
+                heading.addView(action(L("新建项目"),"＋") { newConnection(group) })
+                if(group!="未分组") heading.addView(action(L("分组操作"),"⋮") { anchor ->
+                    PopupMenu(this,anchor).apply {
+                        menu.add(L("重命名分组")).setOnMenuItemClickListener { folderDialog(group);true }
+                        menu.add(L("删除分组")).setOnMenuItemClickListener {
+                            AlertDialog.Builder(this@MainActivity).setTitle(title).setMessage(L("删除分组并将项目移至未分组？"))
+                                .setNegativeButton(L("取消"),null).setPositiveButton(L("删除")) { _,_->changeFolder(group,null) }.show();true
+                        }
+                    }.show()
                 })
-                if(!collapsed) for((index,host) in items.sortedBy { it.second.optString("name").lowercase() }) {
-                    val row=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(12),dp(14),dp(12));minimumHeight=dp(74);background=surface(panel,14) }
-                    if (index == -1) {
-                        row.addView(label("PG",14f,mint).apply {
-                            gravity=android.view.Gravity.CENTER
-                            background=surface((mint and 0x00FFFFFF) or 0x22000000)
-                            setTypeface(null,Typeface.BOLD)
-                            setPadding(0,0,0,0)
-                        },LinearLayout.LayoutParams(dp(40),dp(40)).apply { rightMargin=dp(12) })
-                        val info=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-                        info.addView(label(host.optString("name"),16f).apply {
-                            setTypeface(null,Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,0,0,0)
-                        })
-                        info.addView(label("PostgreSQL · ${host.optString("database")}",12f,secondary).apply {
-                            maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(5),0,0)
-                        })
-                        row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
-                        row.addView(button("⋮") { postgres.edit(host) }.apply { contentDescription=L("编辑连接…") })
-                        row.setOnClickListener { postgres.open(host, row) }
-                        row.setOnLongClickListener { postgres.edit(host); true }
-                        list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
-                        continue
+                list.addView(heading)
+                if(collapsed) continue
+                for(item in items.sortedWith(projectOrder)) {
+                    val index=item.index
+                    val host=item.record
+                    val row=LinearLayout(this).apply {
+                        gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(24),0,0,0);minimumHeight=dp(if(directory) 48 else 62)
+                        isFocusable=true
                     }
-                    val tileIndex=host.optString("name").toByteArray(Charsets.UTF_8).fold(0) { sum,byte -> (sum+(byte.toInt() and 255))%3 }
-                    val tileColor=(if(light) intArrayOf(0x568bcc,0x8870c9,0x389da2) else intArrayOf(0x7aa5d8,0xa18bd4,0x70bec2))[tileIndex] or Color.BLACK
-                    row.addView(ImageView(this).apply { setImageResource(R.drawable.ic_hosts);setColorFilter(tileColor);background=surface((tileColor and 0x00FFFFFF) or 0x28000000);setPadding(dp(8),dp(8),dp(8),dp(8));importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO },LinearLayout.LayoutParams(dp(40),dp(40)).apply { rightMargin=dp(12) })
-                    val details=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-                    details.addView(label(host.optString("name"),16f).apply { setTypeface(null,Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,0,0,0) })
-                    details.addView(label("${host.optString("user")} · ${host.optString("address")}",12f,secondary).apply { setPadding(0,dp(5),0,0);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END })
-                    row.addView(details,LinearLayout.LayoutParams(0,-2,1f))
-                    if(sessions.any { !it.closed && !it.frame.optBoolean("ended") && it.frame.optString("status")=="已连接" && it.host.optString("id")==host.optString("id") }) {
-                        row.addView(View(this).apply {background=surface(mint,4);contentDescription=L("已连接")},LinearLayout.LayoutParams(dp(8),dp(8)).apply {leftMargin=dp(8)})
-                    } else row.addView(ImageView(this).apply {setImageResource(R.drawable.ic_chevron);setColorFilter(secondary);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(18),dp(18)).apply {leftMargin=dp(10)})
-                    row.addView(button("⋮") {
-                        android.widget.PopupMenu(this,row).apply {
-                            menu.add(L("编辑连接…")).setOnMenuItemClickListener { connectDialog(host,index);true }
+                    val icon=when(index) { -2->R.drawable.ic_note; -1->R.drawable.ic_database;else->R.drawable.ic_hosts }
+                    val tint=when(index) { -2->mint; -1->if(light) 0xff7959b5.toInt() else 0xffb49be4.toInt();else->if(light) 0xff3775bb.toInt() else 0xff82b9f1.toInt() }
+                    row.addView(ImageView(this).apply { setImageResource(icon);setColorFilter(tint) },
+                        LinearLayout.LayoutParams(dp(20),dp(20)).apply { rightMargin=dp(9) })
+                    val info=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+                    fun lineText(text:String,size:Float,color:Int)=label(text,size,color).apply {
+                        maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,0,0,0)
+                    }
+                    info.addView(lineText(item.title,15f,primary))
+                    val detail=when(index) {
+                        -2 -> "Markdown · "+java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(((host.optDouble("modified",0.0)+978307200)*1000).toLong()))
+                        -1 -> "PostgreSQL · "+host.optString("database")+" · "+host.optString("host")
+                        else -> host.optString("user")+"@"+host.optString("address")+":"+host.optInt("port",22)
+                    }
+                    if(!directory) info.addView(lineText(detail,12f,secondary))
+                    row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+                    if(index>=0 && sessions.any { !it.closed && !it.frame.optBoolean("ended") && it.frame.optString("status")=="已连接" && it.host.optString("id")==host.optString("id") })
+                        row.addView(View(this).apply {background=surface(mint,4);contentDescription=L("已连接")},LinearLayout.LayoutParams(dp(8),dp(8)))
+                    fun editItem() { when(index) { -2->noteDetails(group,host);-1->postgres.edit(host);else->connectDialog(host,index) } }
+                    row.addView(action(if(index == -2) L("编辑便签") else L("编辑连接…"),"⋮") { anchor ->
+                        PopupMenu(this,anchor).apply {
+                            menu.add(if(index == -2) L("编辑便签") else L("编辑连接…")).setOnMenuItemClickListener { editItem();true }
+                            if(index>=0) menu.add(L("删除")).setOnMenuItemClickListener {
+                                AlertDialog.Builder(this@MainActivity).setTitle(L("删除主机「{0}」？",item.title))
+                                    .setNegativeButton(L("取消"),null).setPositiveButton(L("删除")) { _,_->
+                                        if(available()) runCatching {
+                                            val linked=JSONArray(vault.read(POSTGRES_ACCOUNT) ?: "[]").records()
+                                                .any { it.optString("sshHostID").equals(host.getString("id"),true) }
+                                            if(linked) notice(L("请先为这些数据库更改 SSH 隧道。"))
+                                            else {
+                                                val retained=hosts.records().filter { it !== host }
+                                                if(retained.size!=hosts.length()) {
+                                                    saveHosts(JSONArray(retained));renderHosts();changed()
+                                                }
+                                            }
+                                        }.onFailure { notice(L("保存失败")) }
+                                    }.show();true
+                            }
+                            if(index == -2) menu.add(L("删除")).setOnMenuItemClickListener {
+                                AlertDialog.Builder(this@MainActivity).setTitle(L("删除便签「{0}」？",item.title))
+                                    .setNegativeButton(L("取消"),null).setPositiveButton(L("删除")) { _,_->
+                                        if(available()) runCatching { storeNote(host,true) }.onFailure { notice(L("便签保存失败")) }
+                                    }.show();true
+                            }
                         }.show()
-                    }.apply { contentDescription=L("编辑连接…") })
-                    row.setOnClickListener { openHost(host,index) }
-                    row.setOnLongClickListener { connectDialog(host,index);true }
-                    list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
+                    })
+                    row.setOnClickListener { when(index) { -2->openNote(host);-1->postgres.open(host,row);else->openHost(host,index) } }
+                    row.setOnLongClickListener { editItem();true }
+                    list.addView(row)
                 }
             }
-            if(filtered.isEmpty()) {
-                list.addView(label(if(query.isBlank()) L("还没有保存的主机") else L("没有匹配的主机"),16f))
-                list.addView(label(if(query.isBlank()) L("新建连接开始使用。主机凭据由系统安全存储保护。") else L("尝试主机名称、地址、用户名或分组。"),12f,secondary))
-                if(query.isBlank()) list.addView(button(L("＋ 新建连接")) { newConnection() })
-                else list.addView(button(L("清除搜索")) { search.setText("") })
+            if(visible.isEmpty()) {
+                list.addView(label(if(query.isBlank()) L("暂无项目，点击 + 添加") else L("没有匹配的项目"),14f,secondary))
+                if(query.isNotBlank()) list.addView(button(L("清除搜索")) { search.setText("") })
             }
+        }
+        refreshWorkspaceRows={
+            projects=currentProjects()
+            folders=currentFolders()
+            render(hostQuery)
         }
         search.addTextChangedListener(object:android.text.TextWatcher {
             override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) {}
@@ -293,6 +486,22 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s:android.text.Editable?) {}
         })
         hostPane.addView(ScrollView(this).apply { addView(list) },LinearLayout.LayoutParams(-1,0,1f))
+        val bottom=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
+        bottom.addView(label(L("设置"),13f,secondary).apply {
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_settings,0,0,0)
+            compoundDrawablesRelative.filterNotNull().forEach { it.mutate().setTint(secondary) }
+            compoundDrawablePadding=dp(6);gravity=android.view.Gravity.CENTER_VERTICAL
+            setOnClickListener { settingsDialog() }
+        },LinearLayout.LayoutParams(0,dp(48),1f))
+        syncLabel=label(syncCaption.ifEmpty { L("同步") },13f,secondary).apply {
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_sync,0,0,0)
+            compoundDrawablesRelative.filterNotNull().forEach { it.mutate().setTint(mint) }
+            compoundDrawablePadding=dp(6);gravity=android.view.Gravity.CENTER_VERTICAL
+            setOnClickListener { syncDialog() }
+        }
+        line(hostPane)
+        bottom.addView(syncLabel,LinearLayout.LayoutParams(-2,dp(48)))
+        hostPane.addView(bottom)
         render(hostQuery)
     }
     private fun showEmptySession() {
@@ -332,7 +541,7 @@ class MainActivity : Activity() {
             showSession(session)
         } catch(e:Exception) { notice(e.message ?: L("连接失败")) }
     }
-    private fun connectDialog(existing:JSONObject?,index:Int?,replacing:Session?=null) {
+    private fun connectDialog(existing:JSONObject?,index:Int?,replacing:Session?=null,initialGroup:String="") {
         val (form,scroll)=form();val credential=existing?.optJSONObject("credential")
         form.setPadding(dp(16),dp(6),dp(16),dp(8))
         fun compactField(parent:LinearLayout,title:String,value:String="",secret:Boolean=false,multi:Boolean=false):EditText {
@@ -350,7 +559,7 @@ class MainActivity : Activity() {
         val port=compactField(identity,L("端口"),(existing?.optInt("port",22) ?: 22).toString()).apply { inputType=InputType.TYPE_CLASS_NUMBER }
         (user.parent as View).layoutParams=LinearLayout.LayoutParams(0,-2,1f).apply {marginEnd=dp(8)}
         (port.parent as View).layoutParams=LinearLayout.LayoutParams(dp(80),-2)
-        val group=compactField(form,L("分组"),existing?.optString("group","")?.takeUnless { it=="未分组" } ?: "")
+        val group=compactField(form,L("分组"),existing?.optString("group","")?.takeUnless { it=="未分组" } ?: initialGroup)
         val keyMode=CheckBox(this).apply { text=L("使用 SSH 私钥");isChecked=!credential?.optString("pem").isNullOrEmpty() };form.addView(keyMode)
         val password=compactField(form,L("SSH 密码"),credential?.optString("password") ?: "",true)
         var passwordVisible=false
@@ -384,7 +593,7 @@ class MainActivity : Activity() {
         passwordGroup.removeView(passwordCaption)
         val passwordHeader=LinearLayout(this).apply {orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL}
         passwordHeader.addView(passwordCaption,LinearLayout.LayoutParams(0,-2,1f))
-        revealPassword.layoutParams=LinearLayout.LayoutParams(-2,dp(36))
+        revealPassword.layoutParams=LinearLayout.LayoutParams(-2,dp(48))
         revealPassword.setPadding(dp(8),0,dp(8),0)
         revealPassword.background=null
         passwordHeader.addView(revealPassword)
@@ -429,8 +638,14 @@ class MainActivity : Activity() {
             val secret=JSONObject().put("password",if(keyMode.isChecked) "" else password.text.toString()).put("pem",if(keyMode.isChecked) pem.text.toString() else "").put("passphrase",if(keyMode.isChecked) passphrase.text.toString() else "")
             try {
                 if(save.isChecked) {
-                    val saved=JSONObject(host.toString());if(remember.isChecked) saved.put("credential",secret)
-                    val next=JSONArray(hosts.toString());if(index!=null&&index<next.length()) next.put(index,saved) else next.put(saved);saveHosts(next)
+                    val saved=JSONObject(host.toString()).touch();if(remember.isChecked) saved.put("credential",secret)
+                    val next=JSONArray(hosts.toString())
+                    if(index==null) next.put(saved) else {
+                        val current=next.records().indexOfFirst { it.optString("id")==saved.optString("id") }
+                        check(current>=0 && next.getJSONObject(current).toString()==existing?.toString()) { L("保存失败") }
+                        next.put(current,saved)
+                    }
+                    saveHosts(next);changed()
                 }
                 renderHosts()
                 if(button!==saveOnly) startSession(host,secret,replacing)
@@ -610,7 +825,7 @@ class MainActivity : Activity() {
             item.isSelected=active
             (item.getChildAt(0) as ImageView).setColorFilter(if(active) mint else secondary)
             (item.getChildAt(1) as TextView).apply {
-                text=if(index==1 && sessions.isNotEmpty()) L("会话")+" · "+sessions.size else L(if(index==0) "主机" else "会话")
+                text=if(index==1 && sessions.isNotEmpty()) L("会话")+" · "+sessions.size else L(if(index==0) "工作区" else "会话")
                 setTextColor(if(active) mint else secondary)
             }
         }
@@ -945,6 +1160,7 @@ class MainActivity : Activity() {
         val (body,scroll)=form()
         body.setPadding(dp(20),0,dp(20),dp(12));body.setBackgroundColor(chromeBackground)
         body.isFocusableInTouchMode=true
+        body.addView(label(L("工作区自动同步所有分组、SSH、数据库连接和便签。"),12f,secondary))
         val security=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         val expandSecurity=syncDisclosure(body,L("加密与自动解锁"),security)
         val password=syncField(security,L("加密密码"),saved,true)
@@ -1052,7 +1268,7 @@ class MainActivity : Activity() {
                                         .setNegativeButton(L("取消"),null).setPositiveButton(L("用本机资料重建")) { _,_->run(false,true) }.show()
                                 }
                             } else if(!test) {
-                                check(vaultReady);oneDrive.saveSuccess(result,secret);vault.write("sync-password.v1",secret);hosts=result.getJSONArray("hosts");renderHosts()
+                                check(vaultReady);oneDrive.saveSuccess(result,secret);readWorkspace();syncCaption=L("已同步");hosts=result.getJSONArray("hosts");refreshWorkspaceRows()
                                 progress.text=L("加密同步完成，已启用自动同步。");Toast.makeText(this,L("同步成功"),Toast.LENGTH_SHORT).show()
                             } else progress.text=L("连接成功；上传权限将在完整同步时验证。")
                         } catch(_:Exception) {progress.text=L("本机保存失败，请重试")}
@@ -1112,15 +1328,13 @@ class MainActivity : Activity() {
             val globalPassword=password() ?: return
             val settings=JSONObject().put("endpoint",endpoint.text.toString().trim()).put("region",region.text.toString().trim()).put("accessKey",access.text.toString().trim()).put("secretKey",secret.text.toString()).put("prefix",prefix.text.toString().trim()).put("bucket",bucket.text.toString().trim())
             val action=request(if(test) "s3_test" else "sync").put("config",settings).put("password",globalPassword).put("hosts",JSONArray(hosts.toString()))
-            if(savedAuto.optJSONObject("config")?.toString()==settings.toString()) savedAuto.optJSONArray("baseline")?.let { action.put("baseline",it) }
             for(which in listOf(AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE)) dialog.getButton(which).isEnabled=false
             setFormEnabled(body,false)
             dialog.setCancelable(false);progress.text=if(test) L("验证存储连接…") else L("读取、解密并合并资料…")
             syncBusy=true
             workers.execute {
                 val result=try {
-                    if(!test) addPostgresSyncInput(action, savedAuto.takeIf { it.optJSONObject("config")?.toString()==settings.toString() }, vault)
-                    core(action)
+                    syncer.run(action,savedAuto.takeIf { it.optJSONObject("config")?.toString()==settings.toString() })
                 } catch(e:Exception) { JSONObject().put("failure",e.message ?: L("同步失败")) }
                 runOnUiThread {
                     if(!destroyed) {
@@ -1131,7 +1345,7 @@ class MainActivity : Activity() {
                                     val settingsRecord = JSONObject().put("config",settings).put("password",globalPassword)
                                     saveS3Success(result,settingsRecord,mapOf("s3.v1" to settings.toString(),
                                         "sync-provider.v1" to "s3","sync-password.v1" to globalPassword))
-                                    renderHosts()
+                                    refreshWorkspaceRows()
                                 }
                                 progress.text=if(test) L("连接成功，上传权限将在同步时验证") else L("加密同步完成，本机资料已保存")
                                 if(!test) Toast.makeText(this,L("同步成功"),Toast.LENGTH_SHORT).show()
@@ -1151,6 +1365,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==82) { if(resultCode==RESULT_OK) data?.data?.let { noteEditor?.importImage(it) };return }
         if(postgres.exportResult(requestCode,resultCode,data)) return
         if(zmodem.result(requestCode,resultCode,data)) return
         if(requestCode!=41 || resultCode!=RESULT_OK) return
@@ -1193,14 +1408,18 @@ class MainActivity : Activity() {
     private fun saveS3Success(result:JSONObject, config:JSONObject, extra:Map<String,String> = emptyMap()) {
         check(vaultReady)
         val next = result.getJSONArray("hosts")
-        val updates = postgresSyncUpdates(result,config) + extra + mapOf(
+        val updates = workspaceUpdates(result,config) + extra + mapOf(
             "hosts.v1" to next.toString(),
-            "autosync.v1" to config.put("baseline",next).toString())
+            "autosync.v1" to config.toString())
         vault.writeAll(updates)
+        readWorkspace()
+        syncCaption=L("已同步")
         hosts = next
     }
 
     private fun automaticSync(onExit:Boolean) {
+        pendingSync=false
+        handler.removeCallbacks(deferredSync)
         if(!vaultReady || destroyed) { if(onExit) { exitReady=true;finish() };return }
         if(syncBusy) { if(onExit) exitRequested=true;return }
         val isOneDrive=try {
@@ -1212,29 +1431,30 @@ class MainActivity : Activity() {
         }
         if(saved==null) { if(onExit) { exitReady=true;finish() };return }
         val action=try { request(if(isOneDrive) "onedrive_sync" else "sync").also {if(!isOneDrive) it.put("config",saved.getJSONObject("config"))}.put("password",saved.getString("password"))
-            .put("hosts",JSONArray(hosts.toString())).also { saved.optJSONArray("baseline")?.let { baseline -> it.put("baseline",baseline) } } }
+            .put("hosts",JSONArray(hosts.toString())) }
             catch(_:Exception) { automaticFailure(L("自动同步配置无效，原资料已保留"),onExit);return }
         syncBusy=true
-        if(onExit) showQuitProgress() else notice(L("启动自动同步中…"))
+        if(onExit) showQuitProgress() else syncCaption=L("同步中…")
         workers.execute {
-            val result=try { if(isOneDrive) oneDrive.sync(action,true) else core(addPostgresSyncInput(action,saved,vault)) } catch(e:Exception) { JSONObject().put("failure",e.message ?: L("自动同步失败")) }
+            val result=try { if(isOneDrive) oneDrive.sync(action,true) else syncer.run(action,saved) } catch(e:Exception) { JSONObject().put("failure",e.message ?: L("自动同步失败")) }
             runOnUiThread {
                 if(!destroyed) {
                     var failure:String?=null
                     try {
                         if(result.has("failure")) failure=result.optString("failure")
                         else {
-                            if(isOneDrive) {check(vaultReady);oneDrive.saveSuccess(result,saved.getString("password"));hosts=result.getJSONArray("hosts")}
+                            if(isOneDrive) {check(vaultReady);oneDrive.saveSuccess(result,saved.getString("password"));readWorkspace();hosts=result.getJSONArray("hosts")}
                             else saveS3Success(result,saved)
-                            renderHosts();Toast.makeText(this,L("同步成功"),Toast.LENGTH_SHORT).show() }
+                            refreshWorkspaceRows() }
                     } catch(_:Exception) { failure=L("本机资料保存失败，原资料已保留") }
                     syncBusy=false
+                    syncCaption=if(failure==null) L("已同步") else L("同步失败")
                     if(onExit) hideQuitProgress()
                     if(onExit && failure!=null) {
                         AlertDialog.Builder(this).setTitle(L("退出同步失败")).setMessage(Localization.message(failure ?: ""))
                             .setNegativeButton(L("取消退出"),null).setPositiveButton(L("仍然退出")) { _,_->exitReady=true;finish() }.show()
                     } else if(onExit) { exitReady=true;finish() }
-                    else { if(failure!=null) notice(L("启动同步失败：")+Localization.message(failure));if(exitRequested) { exitRequested=false;finish() } }
+                    else { if(failure!=null) notice(L("同步失败：")+Localization.message(failure));if(exitRequested) { exitRequested=false;finish() } }
                 }
             }
         }
@@ -1245,7 +1465,9 @@ class MainActivity : Activity() {
             .setNegativeButton(L("取消退出"),null).setPositiveButton(L("仍然退出")) { _,_->exitReady=true;finish() }.show()
         else notice(message)
     }
+    override fun onPause() { noteEditor?.save();super.onPause() }
     override fun onDestroy() {
+        handler.removeCallbacks(deferredSync);noteEditor?.dispose()
         hideQuitProgress()
         zmodem.destroy()
         postgres.destroy()

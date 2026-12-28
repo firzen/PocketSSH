@@ -17,17 +17,18 @@ enum Core {
         return result["data"] as? [String: Any] ?? [:]
     }
 }
-struct Credential: Codable {
+struct Credential: Codable, Equatable {
     var password = ""; var pem = ""; var passphrase = ""
     enum CodingKeys: String,CodingKey { case password,pem,passphrase }
     init(password:String = "",pem:String = "",passphrase:String = "") { self.password=password;self.pem=pem;self.passphrase=passphrase }
     init(from decoder:Decoder) throws { let c=try decoder.container(keyedBy:CodingKeys.self);password=try c.decodeIfPresent(String.self,forKey:.password) ?? "";pem=try c.decodeIfPresent(String.self,forKey:.pem) ?? "";passphrase=try c.decodeIfPresent(String.self,forKey:.passphrase) ?? "" }
 }
-struct Host: Codable, Identifiable {
+struct Host: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String; var address: String; var user: String; var port: Int; var group = "未分组"
     var credential: Credential?
-    enum CodingKeys: String, CodingKey { case id, name, address, user, port, group, credential }
+    var modified: Date?
+    enum CodingKeys: String, CodingKey { case id, name, address, user, port, group, credential, modified }
     init(name:String,address:String,user:String,port:Int,group:String = "未分组",credential:Credential? = nil) {
         self.name = name; self.address = address; self.user = user; self.port = port
         self.group = group; self.credential = credential
@@ -41,6 +42,7 @@ struct Host: Codable, Identifiable {
         port = try c.decode(Int.self,forKey:.port)
         group = try c.decodeIfPresent(String.self,forKey:.group) ?? "未分组"
         credential = try c.decodeIfPresent(Credential.self,forKey:.credential)
+        modified = try c.decodeIfPresent(Date.self,forKey:.modified)
     }
     var json: [String: Any] { (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(self))) as? [String: Any] ?? [:] }
 }

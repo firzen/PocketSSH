@@ -35,6 +35,7 @@ import CoreText
     static let shared = WorkspaceModel()
     @Published var hosts: [Host] = []
     @Published var tabs: [SessionModel] = []
+    @Published var postgresTabs: [PostgresSession] = []
     @Published var selected: UUID?
     @Published var message = ""
     @Published var failedConnection: Host?
@@ -53,13 +54,21 @@ import CoreText
     func replaceHosts(_ list: [Host]) throws {
         try persist(list)
         hosts = list
+        AutoSync.shared.schedule(after:5)
     }
     func saveHost(_ host: Host, credential: Credential, remember: Bool) throws {
         var saved = host
         saved.credential = remember ? credential : nil
         var next = hosts
-        if let index = next.firstIndex(where: { $0.id == host.id }) { next[index] = saved }
-        else { next.append(saved) }
+        if let index = next.firstIndex(where: { $0.id == host.id }) {
+            saved.modified = next[index].modified
+            guard next[index] != saved else { return }
+            saved.modified = Date()
+            next[index] = saved
+        } else {
+            saved.modified = Date()
+            next.append(saved)
+        }
         try replaceHosts(next)
     }
     func connect(_ host: Host, credential: Credential, save: Bool, remember: Bool, replacing old: SessionModel? = nil) {
@@ -153,9 +162,7 @@ import CoreText
         alert.messageText = action + " · " + (active.count == 1 ? active[0].title : L("{0} 个会话",active.count))
         alert.informativeText = active.contains { $0.uploadBusy || $0.zmodemActive }
             ? L("文件传输将中断。") : L("连接将断开，远端任务可能中断。")
-        alert.addButton(withTitle:L("取消"))
-        alert.addButton(withTitle:action)
-        return alert.runModal() == .alertSecondButtonReturn
+        return SessionConfirmation.run(alert,action:action)
     }
     func close(_ tab: SessionModel) { closeTabs([tab]) }
     func closeTabs(_ targets: [SessionModel]) {
@@ -356,7 +363,7 @@ struct SyncSheet: View {
                 if !test, let data = try Vault.read("hosts.v1") {
                     workspace.hosts = try JSONDecoder().decode([Host].self,from:data)
                 }
-                status = test ? L("连接成功；上传权限将在同步时验证。") : L("加密同步完成，已启用启动和退出时自动同步。")
+                status = test ? L("连接成功；上传权限将在同步时验证。") : L("工作区同步完成，启动、修改和退出时自动同步。")
 
             } catch {
                 status = error.localizedDescription
@@ -371,7 +378,7 @@ struct SyncSheet: View {
         Text(title)
             .padding(.horizontal,20)
             .overlay(alignment:.leading) {
-                if loading { ProgressView().controlSize(.small).frame(width:14,height:14) }
+                if loading { DelayedProgress().controlSize(.small).frame(width:14,height:14) }
             }
             .fixedSize()
     }
@@ -439,8 +446,17 @@ private struct SyncField<Content:View>:View {
     private var terminating = false
     private let quitProgress = QuitSyncProgress()
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard AutoSync.shared.canSyncOnExit else { return .terminateNow }
         guard !terminating else { return .terminateLater }
+        let notes = NoteBook.shared
+        if notes.dirty && !notes.save() {
+            let alert = NSAlert()
+            alert.messageText = L("便签保存失败")
+            alert.informativeText = notes.error
+            alert.runModal()
+            return .terminateCancel
+        }
+        guard PostgresSession.confirmClose(WorkspaceModel.shared.postgresTabs) else { return .terminateCancel }
+        guard AutoSync.shared.canSyncOnExit else { return .terminateNow }
         terminating = true
         quitProgress.show()
         Task { @MainActor in

@@ -5,11 +5,11 @@
 <h1 align="center">PocketSSH</h1>
 <p align="center"><strong>A cross-platform SSH client that keeps connection data in sync.</strong></p>
 
-PocketSSH brings saved hosts, tabbed terminals, and encrypted connection sync to native desktop and mobile interfaces. Organize connections once and carry them between Mac and Android using cloud storage under your control. An initial Windows client is also available; Windows cloud sync is still in development.
+PocketSSH combines saved hosts, tabbed terminals and encrypted cloud sync. Android and macOS 0.7.2 use incremental workspace V4. Upgrade both devices before resuming edits. Windows cloud sync is still in development.
 
 ## Highlights
 
-- **Connections that travel across devices.** Sync hosts, groups, and saved SSH credentials between macOS and Android through S3 / Cloudflare R2 or OneDrive. After the first successful manual sync, automatic sync runs on launch and normal quit. Sync covers connection data; running SSH sessions stay on their original device.
+- **Encrypted workspace sync.** Use S3, Cloudflare R2 or OneDrive to sync saved data between devices running the same workspace format. Running sessions remain on their original device.
 - **A workspace for multiple servers.** Group and search saved hosts, open quick connections, and switch between session tabs. Disconnect or reconnect individual sessions without leaving the workspace.
 - **Native interfaces on each platform.** SwiftUI on macOS, Kotlin on Android, and an initial WPF client on Windows share a Rust core. Android adapts from phone navigation to a side-by-side host list and terminal on wider screens.
 - **A terminal built for daily work.** UTF-8, wide characters, colors, alternate screen, bracketed paste, resizing, and scrollback. macOS adds drag selection and familiar keyboard shortcuts; Android provides a shortcut row for control sequences and navigation.
@@ -17,7 +17,7 @@ PocketSSH brings saved hosts, tabbed terminals, and encrypted connection sync to
 - **Encrypted data, self-managed storage.** Cloud data uses Argon2id and XChaCha20-Poly1305. Confirm host fingerprints before connecting, and authenticate with passwords or private keys, including passphrase-protected keys.
 - **An interface that fits the setup.** Light and dark appearance, English and Simplified Chinese, adjustable terminal text, and bundled Source Code Pro on macOS and Android.
 
-Automatic sync runs at launch and normal quit, rather than continuously in the background. Platform-specific capabilities and current limits are detailed below.
+On Android and macOS, automatic sync runs at launch, after edits and on normal quit.
 
 ## Downloads
 
@@ -57,7 +57,33 @@ Android’s terminal shortcut row includes Esc, Tab, Ctrl-C, the Ctrl-A then D s
 2. **Verify the fingerprint.** Confirm the server fingerprint on the first connection. Changes to a trusted fingerprint block subsequent connections.
 3. **Switch sessions.** Connect from the host tree and move between tabs, each with its own connection state.
 
-On macOS, resize the sidebar, expand groups, search hosts, double-click to connect, or right-click to edit. Android phones switch between hosts and sessions through bottom navigation; wider screens display hosts beside the terminal. Hold a host to edit it.
+On macOS, the workspace sidebar defaults to a single line per item. Hover over an item for details or use the workspace ⋯ menu to switch to two-line rows. Hover over a group to add an item or manage the group.
+
+Press Command-N or use + to add an item in the selected group. Arrow keys navigate groups and items. Return opens an item or toggles a group. Command-K focuses workspace search, including while editing Markdown. Shift-Command-K inserts a Markdown link. Groups follow natural name order with Ungrouped last. Items within each group appear in descending modification order, including in search results. Older connections with no recorded timestamp appear last, sorted by name. Search also includes empty groups. Escape clears a search. Use a group’s context menu to rename it, expand or collapse all groups, or move its contents before deleting it. Deleting an SSH host used by PostgreSQL requires reassigning its tunnels first. Android phones switch between hosts and sessions through bottom navigation; wider screens display hosts beside the terminal. Hold a host to edit it.
+
+## Android workspace
+
+Tap **Workspace → +** to create a group, SSH host, PostgreSQL connection or Markdown note. Use the + beside a group to add an item there. Tap a row to open it and hold to edit its details. The ⋯ menu switches between directory and detailed rows. Ctrl-K on a hardware keyboard focuses workspace search. Search includes note bodies. Numbered groups sort naturally, Ungrouped comes last, and the most recently modified items come first.
+
+Android uses the same bundled Tiptap editor as macOS. Tap the note title or ⋯ to choose Live, Source, Split or Read. The bottom toolbar opens text, paragraph and insertion panels. Choose **Insert → Insert image** to pick a local image. The header shows the Markdown character count and local save status. Edits save locally after one second. Tap the back arrow to close the editor and queue sync for saved changes. The workspace keeps its scroll position and search filter when a note closes and when sync updates the list. Removing the last reference deletes the encrypted image on save. Recent removals can be undone within the open editor, up to 32 MiB of encrypted images.
+
+To upgrade from Android 0.3.9, install the signed update over the old app and use the same cloud target and encryption password as on macOS. V4 merges local items and imports an existing V3 cloud workspace on first use. Older cloud formats require an up-to-date local copy. Check the first sync before deleting any old data.
+
+Both platforms use Tiptap for all four modes. The toolbar shows active formatting. On macOS, scroll horizontally to reach more tools in a narrow window. Open the table grid and point or drag to choose the number of columns × rows, up to 10 × 10. Press Escape to cancel. Live mode supports direct table editing. Select a cell and use the round handle to select the entire table or the edge handles to select a row or column. Column widths are temporary. Opening a note and switching modes preserve the original Markdown. Live edits can normalize Markdown formatting. Use Source for exact syntax and spacing.
+
+## Markdown notes on macOS
+
+Use **Workspace → + → Markdown Note**, or right-click a group to add a note beside SSH and PostgreSQL entries. Double-click or press Return to open a tab. Choose Live, Source, Split or Read. The search field matches titles, groups and note text. Code blocks offer Copy without running commands.
+
+Edits save locally after one second and on tab changes. macOS 0.4.0 imports the local encrypted notes archive once into the encrypted vault. Markdown exports are plain text. All notes follow workspace sync.
+
+On macOS 0.4.3, pasting HTML from the clipboard converts lists, inline code, headings, links, emphasis and tables to Markdown. Plain text stays unchanged.
+
+On macOS 0.4.1, paste a screenshot, drop an image or use **Insert image**. PNG, JPEG, GIF and WebP files up to 16 MiB and 40 megapixels each are supported. Click a preview to enlarge it. HTTPS images load only on request.
+
+Local images use `attachment://` references. Back up the encrypted vault together with the `notes-v4` and `attachments` directories. Open images while online before relying on an offline copy. A device only caches images it has loaded. Each attachment is encrypted separately and synced as binary before its workspace entry. After the last reference is saved away, macOS removes the local encrypted file and its key. Recent removals can be undone using a 64 MiB in-memory cache. Sync checks the current cloud workspace before removing unreferenced attachments and retries failed cleanup on the next sync. Markdown export writes unencrypted images beside the document in a new assets folder. Keep the two together.
+
+The offline editor and dependency notices are bundled. To rebuild after editing its sources, run `cd editor && npm ci --ignore-scripts && npm run build` in a separate shell. Run `scripts/test-notes.sh` from the project root on macOS to test the editor and storage.
 
 ## Drag-and-drop uploads on macOS
 
@@ -91,7 +117,7 @@ Connection data is stored locally first. To use it across devices, choose **S3 /
 
 Enter the HTTPS endpoint, region, bucket, and access credentials, test the connection, and complete a full sync. Full endpoints, path-style access, and Qiniu S3 endpoints are supported. See the [S3 configuration notes](docs/development/s3-sync.md) for details.
 
-For R2, use the S3 API endpoint supplied by the console, region `auto`, and credentials restricted to the required bucket. Testing checks listing permissions; a full sync verifies uploading and read-back.
+For R2, use the S3 API endpoint supplied by the console, region `auto`, and credentials restricted to the required bucket. Testing checks read access. A full sync verifies writes when there are changes.
 
 ### OneDrive
 
@@ -101,11 +127,13 @@ Custom builds must register the platform callback correctly, especially the Andr
 
 ### How changes are merged
 
-Normal sync maintains a single `workspace.enc` file. A three-way merge compares current local data, the last successful baseline, and cloud data to propagate additions, edits, and deletions. Local changes take precedence; unchanged local records follow the cloud. The first sync combines both sides and favors the local record for the same host.
+Version 0.6.0 stores groups, SSH hosts, PostgreSQL connections, note metadata and body keys in `workspace-v4.enc`. Each distinct Markdown body is a separate `v4-note-<id>.enc` object. The index and note bodies use DEFLATE compression before authenticated binary encryption. Images are stored separately as `v4-attachment-<id>.enc` and downloaded on first use. Back up the entire cloud prefix together.
 
-Unchanged data is not uploaded. ETag-based conditional writes detect concurrent changes and retry within a fixed limit. Uploads are read back and verified. After the first successful full manual sync has been saved locally, automatic sync runs on launch and normal quit. Forced process termination does not guarantee exit sync.
+Finish syncing V3 devices before upgrading. When V4 is absent, the first normal sync reads `workspace-v3.enc`, merges local changes, copies referenced images, stages encrypted bodies and verifies the new index. V3 objects stay intact and still consume space. Once V4 exists, later edits made with V3 clients are not imported from the V3 cloud. A device that previously synced V4 refuses to silently restore a missing index from V3. A confirmed rebuild replaces the cloud index with the local workspace.
 
-Legacy snapshots are read only during initial migration. After migration, the app stops scanning or appending history; old cloud files remain. Upgrade all devices to the single-file sync version. See the [current sync format](docs/development/native-migration.md#%E5%BD%93%E5%89%8D%E5%90%8C%E6%AD%A5%E6%96%B9%E5%BC%8F%E5%8D%95%E4%BB%BD%E4%BA%91%E7%AB%AF%E8%B5%84%E6%96%99).
+On macOS, after a full sync sets the provider, automatic sync runs on launch, after edits (5 seconds for structural changes, 15 seconds for typing), on network recovery after a failed sync and on normal quit. Force quitting can skip exit sync.
+
+Each target has its own local baseline. Unchanged items follow the cloud, simultaneous edits retain a conflict copy, and deletions propagate. When the cloud ETag matches the cached index, only metadata is requested for an unchanged workspace. A local text edit uploads the changed body and index. Conditional writes retry after concurrent changes. The client verifies the index by reading it back. It checks immutable uploads against a provider SHA-256 checksum when available and otherwise reads them back. The encrypted object limit is 32 MiB and Markdown text is limited to 2 MiB per note for sync.
 
 ## Data protection and current limits
 

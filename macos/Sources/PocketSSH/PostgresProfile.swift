@@ -17,6 +17,7 @@ struct PostgresProfile: Codable, Identifiable, Equatable {
     var tls: TLS = .verifyFull
     var ca: String?
     var sshHostID: UUID?
+    var modified: Date?
 
     static let vaultAccount = "postgres-profiles.v1"
 

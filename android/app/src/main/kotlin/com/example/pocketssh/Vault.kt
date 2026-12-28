@@ -12,6 +12,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Preferences contain ciphertext only; encryption key stays in Android Keystore. */
 class Vault(context: Context) {
+    private val bodies = NoteBodies(java.io.File(context.filesDir,"notes-v4"))
     private val preferences = context.getSharedPreferences("pocketssh_native", Context.MODE_PRIVATE)
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -23,7 +24,11 @@ class Vault(context: Context) {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
-    @Synchronized fun read(name: String): String? {
+    @Synchronized fun read(name:String):String? {
+        val value = raw(name) ?: return null
+        return if(name==NOTES) bodies.restore(value) else value
+    }
+    private fun raw(name: String): String? {
         val encoded = preferences.getString(name,null) ?: return null
         val packed = Base64.decode(encoded,Base64.NO_WRAP)
         require(packed.size >= 28)
@@ -36,13 +41,25 @@ class Vault(context: Context) {
     fun write(name: String, value: String) = writeAll(mapOf(name to value))
     @Synchronized fun writeAll(values:Map<String,String>) {
         val editor=preferences.edit()
-        for((name,value) in values) {
+        var oldNotes:String?=null
+        var newNotes:String?=null
+        var changed=false
+        for((name,input) in values) {
+            val previous=raw(name)
+            val value=if(name==NOTES) {
+                oldNotes=previous
+                bodies.stage(previous,input).also { newNotes=it }
+            } else input
+            if(value==previous) continue
+            changed=true
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE,key()); cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
             val bytes = value.toByteArray(Charsets.UTF_8)
             val packed = try { cipher.iv + cipher.doFinal(bytes) } finally { bytes.fill(0) }
             editor.putString(name,Base64.encodeToString(packed,Base64.NO_WRAP))
         }
+        if(!changed) return
         check(editor.commit()) { L("安全存储写入失败") }
+        newNotes?.let { bodies.retire(oldNotes,it) }
     }
 }

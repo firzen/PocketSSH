@@ -9,10 +9,11 @@ android {
         applicationId = "com.example.pocketssh"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.3.9"
+        versionCode = 25
+        versionName = "0.7.2"
         ndk { abiFilters += "arm64-v8a" }
     }
+    sourceSets["main"].assets.srcDir("../../macos/Sources/PocketSSH/Resources/Editor")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -21,4 +22,5 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250107")
 }

@@ -97,7 +97,7 @@ final class LocalVault {
         entries = initial; self.password = password; diskImage = bytes
         try setRemembered(remember)
     }
-    func commit(_ updates: [String:Data], password newPassword: String? = nil, remember: Bool? = nil) throws {
+    func commit(_ updates: [String:Data], password newPassword: String? = nil, remember: Bool? = nil, removingAttachments:Set<String> = []) throws {
         guard var next = entries, let currentPassword = password, let diskImage else {
             throw CoreFailure(message:L("本机资料尚未解锁，禁止覆盖已有资料"))
         }
@@ -106,9 +106,16 @@ final class LocalVault {
             throw CoreFailure(message:L("本机资料已被其他实例修改，请重新启动后解锁"))
         }
         for (account,data) in updates { next[account] = data }
+        if !removingAttachments.isEmpty {
+            for id in removingAttachments { next.removeValue(forKey:"attachment."+id) }
+            next = next.filter { key,value in
+                !key.hasPrefix("attachment-index.") || !removingAttachments.contains(String(decoding:value,as:UTF8.self))
+            }
+        }
         try validate(next)
         let target = newPassword ?? currentPassword
         let keepPassword = remember ?? remembersPassword
+        if next == entries && target == currentPassword && keepPassword == remembersPassword { return }
         let bytes = try crypt(JSONEncoder().encode(Contents(entries:next)),password:target,encrypt:true)
         if target != currentPassword || !keepPassword { try setRemembered(false) }
         try writePrivate(bytes,to:file)

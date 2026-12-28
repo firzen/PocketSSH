@@ -109,7 +109,9 @@ import SwiftUI
     func runSQL() {
         guard !closed, !busy, viewingSQL else { return }
         let selected = sqlSelection?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !selected.isEmpty {
+        if sqlSelection != nil && selected.isEmpty {
+            message = L("请选择 SQL，或点击运行全部")
+        } else if !selected.isEmpty {
             run(selected)
         } else if let statement = statement, !statement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             run(statement)
@@ -190,8 +192,26 @@ import SwiftUI
         }
     }
 
+    var hasDraft: Bool { !sql.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+
+    static func confirmClose(_ tabs: [PostgresSession]) -> Bool {
+        let draft = tabs.contains { $0.hasDraft }
+        let busy = tabs.contains { $0.busy && !$0.closed }
+        guard draft || busy else { return true }
+        let alert = NSAlert()
+        alert.messageText = draft ? L("放弃编辑器中的 SQL？") : L("关闭会话？")
+        var warnings: [String] = []
+        if busy { warnings.append(L("正在执行的 SQL 会请求取消，已生效的更改不会撤销。")) }
+        if draft { warnings.append(L("关闭后无法恢复编辑器内容。")) }
+        alert.informativeText = warnings.joined(separator:"\n")
+        alert.addButton(withTitle:L("取消"))
+        alert.addButton(withTitle:draft ? L("放弃并关闭") : L("关闭"))
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func close() {
         closed = true
+        guard handle != 0 else { return }
         let handle = self.handle
         Task.detached { _ = try? Core.call(["op":"pg_close","id":handle]) }
     }
@@ -381,7 +401,7 @@ struct PostgresPanel: View {
                 resultTable
             }
             HStack(spacing:8) {
-                if session.busy { ProgressView().controlSize(.mini) }
+                if session.busy { DelayedProgress().controlSize(.mini) }
                 if session.showingPreview { Text(L("预览值可能已截断")).font(.caption).foregroundStyle(Chrome.secondary) }
                 Text(session.message).font(.caption).foregroundStyle(Chrome.secondary).textSelection(.enabled)
                 Spacer()
@@ -933,7 +953,63 @@ private struct PostgresResultTable: NSViewRepresentable {
     }
 }
 
+@MainActor final class PostgresOpening: ObservableObject {
+    @Published var stage = ""
+    private var ticket: UInt64?
+    func cancel() {
+        guard let ticket else { return }
+        self.ticket = nil
+        _ = try? Core.call(["op":"pg_abort","id":ticket])
+        stage = L("连接已取消")
+    }
+
+    func start(_ request: [String:Any]) async throws -> UInt64 {
+        guard let id = try Core.call(["op":"pg_prepare"])["id"] as? UInt64 else {
+            throw CoreFailure(message:L("无法创建数据库会话"))
+        }
+        ticket = id
+        stage = request["ssh"] == nil ? L("正在连接数据库") : L("正在连接 SSH 隧道")
+        let monitor = Task {
+            while ticket == id && request["ssh"] != nil {
+                do { try await Task.sleep(for:.milliseconds(250)) } catch { return }
+                if let info = try? Core.call(["op":"pg_stage","id":id]), info["database"] as? Bool == true {
+                    stage = L("正在连接数据库")
+                    break
+                }
+            }
+        }
+        defer {
+            monitor.cancel()
+            if ticket == id {
+                ticket = nil
+                _ = try? Core.call(["op":"pg_abort","id":id])
+            }
+            stage = ""
+        }
+        let reply = await Task.detached {
+            Result { try Core.call(request.merging(["ticket":id]) { _,new in new }) }
+        }.value
+        guard ticket == id && !Task.isCancelled else {
+            if let handle = try? reply.get()["id"] as? UInt64 {
+                _ = try? Core.call(["op":"pg_close","id":handle])
+            }
+            throw CancellationError()
+        }
+        guard let handle = try reply.get()["id"] as? UInt64 else { throw CoreFailure(message:L("无法创建数据库会话")) }
+        return handle
+    }
+}
+
+struct PostgresOpeningStatus: View {
+    @ObservedObject var attempt: PostgresOpening
+    var body: some View {
+        Button { attempt.cancel() } label: { Image(systemName:"xmark.circle") }
+            .buttonStyle(.plain).help(attempt.stage + " · " + L("取消"))
+    }
+}
+
 struct PostgresProfileEditor: View {
+    @StateObject private var attempt = PostgresOpening()
     @Environment(\.dismiss) private var dismiss
     @State var profile: PostgresProfile
     @State private var enteredPassword = ""
@@ -949,8 +1025,8 @@ struct PostgresProfileEditor: View {
     }
     let hosts: [Host]
     let save: (PostgresProfile) throws -> Void
-    let connect: (PostgresProfile,Bool,PostgresProfile?) async throws -> Void
-    let test: (PostgresProfile) async throws -> Void
+    let connect: (PostgresProfile,Bool,PostgresProfile?,PostgresOpening) async throws -> Void
+    let test: (PostgresProfile,PostgresOpening) async throws -> Void
     @State private var testing = false
     @State private var writable = false
     @State private var connecting = false
@@ -1070,6 +1146,7 @@ struct PostgresProfileEditor: View {
             Divider()
             security.disabled(working)
             Divider()
+            if working { Text(attempt.stage).foregroundStyle(Chrome.secondary) }
             if !error.isEmpty { Text(error).foregroundStyle(testSucceeded ? Chrome.mint : Color.red) }
             HStack {
                 Button(L("测试连接")) {
@@ -1081,15 +1158,15 @@ struct PostgresProfileEditor: View {
                     Task {
                         defer { testing = false }
                         do {
-                            try await test(copy)
+                            try await test(copy,attempt)
                             testSucceeded = true
                             self.error = L("数据库连接成功") + " · " + String(Int(Date().timeIntervalSince(start) * 1000)) + " ms"
-                        } catch { showFailure(error) }
+                        } catch is CancellationError { self.error = L("连接已取消") } catch { showFailure(error) }
                     }
                 }.disabled(working || !validPort)
-                if working { ProgressView().controlSize(.mini) }
+                if working { DelayedProgress().controlSize(.mini) }
                 Spacer()
-                Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
+                Button(L("取消")) { if working { attempt.cancel() } else { dismiss() } }.keyboardShortcut(.cancelAction)
                 Button(L("保存")) {
                     var copy = profile
                     copy.password = remember ? enteredPassword : nil
@@ -1106,13 +1183,14 @@ struct PostgresProfileEditor: View {
                     resetTest()
                     Task {
                         defer { connecting = false }
-                        do { try await connect(copy,writable,record); dismiss() }
-                        catch { showFailure(error) }
+                        do { try await connect(copy,writable,record,attempt); dismiss() }
+                        catch is CancellationError { self.error = L("连接已取消") } catch { showFailure(error) }
                     }
                 }.keyboardShortcut(.defaultAction).buttonStyle(AccentButton(verticalPadding: 0, height: 30)).disabled(working || !validPort)
             }.controlSize(.large)
         }.padding(28).frame(width:540).background(Chrome.panel)
         .interactiveDismissDisabled(working)
+        .onDisappear { attempt.cancel() }
         .onChange(of: profile) { _, _ in
             resetTest()
         }
@@ -1362,7 +1440,7 @@ struct PostgresTab:View {
                 Image(systemName:"circle").font(.system(size:8)).foregroundStyle(Chrome.secondary)
                     .accessibilityLabel(L("已断开"))
             } else if session.busy {
-                ProgressView().controlSize(.mini)
+                DelayedProgress().controlSize(.mini)
             } else {
                 Image(systemName:"circle.fill").font(.system(size:8)).foregroundStyle(Chrome.mint)
                     .accessibilityLabel(L("已连接"))

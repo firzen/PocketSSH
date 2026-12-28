@@ -15,6 +15,8 @@ enum Chrome {
         let index = name.utf8.reduce(0) { ($0 + Int($1)) % 3 }
         return color((light ? [0x568bcc,0x8870c9,0x389da2] : [0x7aa5d8,0xa18bd4,0x70bec2])[index])
     }
+    static var ssh: Color { color(light ? 0x316eb3 : 0x80b6f2) }
+    static var database: Color { color(light ? 0x7450b0 : 0xb9a0ff) }
     static var onAccent: Color { light ? .white : background }
 }
 
@@ -88,6 +90,43 @@ struct WorkspaceTab<Mark:View>:View {
             .help(L("关闭会话"))
             .accessibilityLabel(L("关闭 {0} 会话", title))
             .padding(.trailing, 16)
+        }
+    }
+}
+
+/// Suppress short-lived indicators without delaying the operation or its result.
+struct DelayedProgress: View {
+    private let label: String?
+    @State private var visible = false
+    init(_ label: String? = nil) { self.label = label }
+    var body: some View {
+        Group {
+            if let label { ProgressView(label) } else { ProgressView() }
+        }
+        .opacity(visible ? 1 : 0)
+        .accessibilityHidden(!visible)
+        .task {
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                visible = true
+            } catch { return }
+        }
+        .onDisappear { visible = false }
+    }
+}
+
+struct ProjectActionStyle:ButtonStyle {
+    func makeBody(configuration:Configuration) -> some View {
+        Row(configuration:configuration)
+    }
+    private struct Row:View {
+        let configuration:ButtonStyleConfiguration
+        @State private var hovered=false
+        var body:some View {
+            configuration.label.labelStyle(.titleAndIcon).frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.horizontal,8).frame(height:30).contentShape(Rectangle())
+                .background(Chrome.mint.opacity(configuration.isPressed ? 0.26 : hovered ? 0.14 : 0),in:RoundedRectangle(cornerRadius:6))
+                .onHover { hovered=$0 }
         }
     }
 }

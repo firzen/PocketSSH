@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 struct PreferencesView: View {
+    @AppStorage(SidebarLayout.key) private var directoryMode = true
     @AppStorage("compactUI") private var compact = false
     @AppStorage("confirmPaste") private var confirmPaste = true
     @Environment(\.locale) private var uiLocale
@@ -96,6 +97,7 @@ struct PreferencesView: View {
                             } label: {
                                 Label(L("加密与自动解锁"),systemImage:"lock").font(.headline)
                             }.padding(.horizontal,16).padding(.vertical,10).background(Chrome.panel,in:RoundedRectangle(cornerRadius:10))
+                            Text(L("工作区自动同步所有分组、SSH、数据库连接和便签。")).font(.caption).foregroundStyle(Chrome.secondary)
                             Picker(L("同步存储"),selection:$syncProvider) {
                                 Text("S3 / R2").tag("s3")
                                 Text("OneDrive").tag("onedrive")
@@ -126,9 +128,13 @@ struct PreferencesView: View {
                             Text("简体中文").tag("zh")
                         }
                         Text(L("语言切换立即生效，不会断开 SSH 会话。")).font(.caption).foregroundStyle(.secondary)
-                        Toggle(L("紧凑布局"),isOn:$compact)
+                        Picker(L("左栏显示"),selection:$directoryMode) {
+                            Text(L("目录模式")).tag(true)
+                            Text(L("详细模式")).tag(false)
+                        }.pickerStyle(.segmented)
+                        Toggle(L("紧凑工具栏和数据库视图"),isOn:$compact)
                         Picker(L("界面字号"),selection:$prefs.interfaceSize) { Text(L("小")).tag(-1.0); Text(L("标准")).tag(0.0); Text(L("大")).tag(2.0) }.pickerStyle(.segmented)
-                        Button(L("恢复默认")) { prefs.interfaceSize = 0; compact = false }
+                        Button(L("恢复默认")) { prefs.interfaceSize = 0; compact = false; directoryMode = true }
                     } else {
                         Toggle(L("粘贴含换行的文本前确认"),isOn:$confirmPaste)
                         Picker(L("等宽字体"),selection:$prefs.terminalFont) { Text(L("系统等宽")).tag("System"); Text("Menlo").tag("Menlo"); Text("Monaco").tag("Monaco"); Text("Source Code Pro").tag("SourceCodePro-Regular") }

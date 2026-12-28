@@ -46,10 +46,15 @@ public partial class MainWindow : Window
     private void EditHost(object sender, RoutedEventArgs e) { if (Selected is { } host) Edit(host); }
     private void Edit(Host? host)
     {
-        var editor = new HostEditor(this, host); if (editor.ShowDialog() != true || editor.Result is not { } result) return;
-        var previous = workspace.Hosts.ToList();
-        if (host is null) workspace.Hosts.Add(result); else workspace.Hosts[workspace.Hosts.IndexOf(host)] = result;
-        try { Vault.Save(workspace); RefreshHosts(); } catch (Exception ex) { workspace.Hosts = previous; Error(ex); }
+        var editor = new HostEditor(this, host, result =>
+        {
+            var next = new Workspace { Hosts = workspace.Hosts.ToList(), Trust = workspace.Trust };
+            if (host is null) next.Hosts.Add(result);
+            else next.Hosts[next.Hosts.FindIndex(item => ReferenceEquals(item, host))] = result;
+            Vault.Save(next);
+            workspace = next;
+        });
+        if (editor.ShowDialog() == true) RefreshHosts();
     }
     private void DeleteHost(object sender, RoutedEventArgs e)
     {
@@ -71,9 +76,10 @@ public partial class MainWindow : Window
             var result = Core.Call(new { op = "connect", connection = new { host.address, host.user, host.port, credential.password, credential.pem, credential.passphrase, trusted = workspace.Trust.GetValueOrDefault(TrustKey(host), "") } });
             var terminal = new TerminalView(result.GetProperty("id").GetUInt64());
             sessions.Add(terminal, host);
+            terminal.StatusChanged += () => UpdateStatus(terminal);
             var tab = new TabItem();
             var heading = new StackPanel { Orientation = Orientation.Horizontal };
-            var mark = new TextBlock { Text = "○", Foreground = new SolidColorBrush(Color.FromRgb(120,217,184)), FontSize = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,7,0) };
+            var mark = new TextBlock { Text = "○", Foreground = (Brush)FindResource("Accent"), FontSize = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,7,0) };
             heading.Children.Add(mark); heading.Children.Add(new TextBlock { Text = host.name, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
             var close = new Button { Content = "×", Padding = new Thickness(8,0,0,0), ToolTip = "关闭会话（Ctrl+Shift+W）" }; close.Click += (_, _) => CloseTab(tab); heading.Children.Add(close);
             tab.Header = heading; tab.Tag = terminal; tab.Content = SessionPanel(terminal, host);
@@ -105,7 +111,7 @@ public partial class MainWindow : Window
                 var sessionTab = Tabs.Items.Cast<TabItem>().FirstOrDefault(t => ReferenceEquals(t.Tag, terminal));
                 if (sessionTab?.Header is StackPanel heading && heading.Children[0] is TextBlock mark)
                     mark.Text = frame.GetProperty("status").GetString() == "已连接" ? "●" : "○";
-                if (ReferenceEquals((Tabs.SelectedItem as TabItem)?.Tag, terminal)) Status.Text = host.name + " · " + frame.GetProperty("status").GetString();
+                UpdateStatus(terminal);
                 if (frame.GetProperty("needsTrust").GetBoolean())
                 {
                     var fingerprint = frame.GetProperty("fingerprint").GetString()!;
@@ -128,7 +134,29 @@ public partial class MainWindow : Window
         EmptyState.Visibility = Tabs.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SessionCount.Text = $"{Tabs.Items.Count} 个会话";
     }
-    private void TabChanged(object sender, SelectionChangedEventArgs e) { if ((Tabs.SelectedItem as TabItem)?.Tag is TerminalView terminal) terminal.Dispatcher.BeginInvoke(() => terminal.Focus(), DispatcherPriority.Input); }
+    private void UpdateStatus(TerminalView terminal)
+    {
+        if (!ReferenceEquals((Tabs.SelectedItem as TabItem)?.Tag, terminal) || !sessions.TryGetValue(terminal, out var host)) return;
+        var state = terminal.Closed ? "已断开" : terminal.Frame.ValueKind == JsonValueKind.Object
+            ? terminal.Frame.GetProperty("status").GetString() : "正在连接";
+        Status.Text = host.name + " · " + (terminal.LastError ?? state);
+        Status.ToolTip = terminal.LastError;
+        Status.SetResourceReference(ForegroundProperty, terminal.LastError is null ? "Secondary" : "Warning");
+    }
+    private void TabChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if ((Tabs.SelectedItem as TabItem)?.Tag is TerminalView terminal)
+        {
+            UpdateStatus(terminal);
+            terminal.Dispatcher.BeginInvoke(() => terminal.Focus(), DispatcherPriority.Input);
+        }
+        else if (Status is not null)
+        {
+            Status.Text = "SSH · UTF-8";
+            Status.ToolTip = null;
+            Status.SetResourceReference(ForegroundProperty, "Secondary");
+        }
+    }
     private void HostKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { ConnectHost(sender, e); e.Handled = true; } }
     private void WindowKeyDown(object sender, KeyEventArgs e)
     {
@@ -160,7 +188,7 @@ public partial class MainWindow : Window
         info.Children.Add(new TextBlock { Text = $"{host.user}@{host.address}:{host.port}", FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
         DockPanel.SetDock(info, Dock.Top); panel.Children.Add(info);
         var keys = new DockPanel { Margin = new Thickness(6) };
-        var hint = new TextBlock { Text = "Ctrl+Shift+C 复制屏幕 · Ctrl+Shift+V 粘贴", FontSize = 11, Foreground = Brushes.Gray, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+        var hint = new TextBlock { Text = "Ctrl+Shift+C 复制屏幕 · Ctrl+Shift+V 粘贴", FontSize = 11, Foreground = (Brush)FindResource("Secondary"), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(hint, Dock.Right); keys.Children.Add(hint);
         foreach (var (label, text) in new[] { ("Esc", "\x1b"), ("Tab", "\t"), ("Ctrl-C", "\x03"), ("Ctrl-D", "\x04") })
         {

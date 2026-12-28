@@ -9,3 +9,5 @@
 *.iml
 /windows/**/bin/
 /windows/**/obj/
+
+/editor/node_modules/
