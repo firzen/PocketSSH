@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -37,6 +38,15 @@ class Vault(context: Context) {
         cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
         val clear = cipher.doFinal(packed.copyOfRange(12,packed.size))
         return try { String(clear,Charsets.UTF_8) } finally { clear.fill(0) }
+    }
+    @Synchronized fun unifiedPassword(): String {
+        read("sync-password.v1")?.takeIf { it.isNotEmpty() }?.let {return it}
+        val active=if(read("sync-provider.v1")=="onedrive") "onedrive-auto.v1" else "autosync.v1"
+        for(key in listOf(active,"autosync.v1","onedrive-auto.v1").distinct()) {
+            val password=JSONObject(read(key) ?: "{}").optString("password")
+            if(password.isNotEmpty()) {write("sync-password.v1",password);return password}
+        }
+        return ""
     }
     fun write(name: String, value: String) = writeAll(mapOf(name to value))
     @Synchronized fun writeAll(values:Map<String,String>) {

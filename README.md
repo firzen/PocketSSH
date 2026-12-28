@@ -5,7 +5,7 @@
 <h1 align="center">PocketSSH</h1>
 <p align="center"><strong>A cross-platform SSH client that keeps connection data in sync.</strong></p>
 
-PocketSSH combines saved hosts, tabbed terminals and encrypted cloud sync. Android and macOS 0.7.2 use incremental workspace V4. Upgrade both devices before resuming edits. The Windows client is discontinued and no longer receives updates.
+PocketSSH combines saved hosts, tabbed terminals and encrypted cloud sync. Android and macOS 0.7.3 use incremental workspace V4. Upgrade both devices before resuming edits. The Windows client is discontinued and no longer receives updates.
 
 ## Highlights
 

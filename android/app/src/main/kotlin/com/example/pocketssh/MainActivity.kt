@@ -17,18 +17,28 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    companion object { init { System.loadLibrary("pocketssh_core") } }
-    private external fun coreCall(request:String):String
-    private fun core(request:JSONObject):JSONObject {
-        val result = JSONObject(coreCall(request.toString()))
-        check(result.optBoolean("ok")) { result.optString("error",L("核心操作失败")) }
-        return result.optJSONObject("data") ?: JSONObject()
+    companion object {
+        init { System.loadLibrary("pocketssh_core") }
+        @JvmStatic private external fun coreCall(request: String): String
+        internal fun invokeCore(request: JSONObject): JSONObject {
+            val result = JSONObject(coreCall(request.toString()))
+            check(result.optBoolean("ok")) { result.optString("error", L("核心操作失败")) }
+            return result.optJSONObject("data") ?: JSONObject()
+        }
     }
+
+    private fun core(request: JSONObject) = invokeCore(request)
     private fun request(op:String,id:Long=0) = JSONObject().put("op",op).put("id",id)
     private lateinit var oneDrive:OneDrive
     private lateinit var postgres:PostgresWorkspace
     private lateinit var zmodem:ZmodemTransfers
     private lateinit var vault:Vault
+    private var appLock: AppLock? = null
+    private var locked = true
+    private var workspaceStarted = false
+    private var curtain: android.app.Dialog? = null
+    private var securityPrompt: AlertDialog? = null
+    private var pendingResult: (() -> Unit)? = null
     private var hosts = JSONArray()
     private var trusted = JSONObject()
     private lateinit var root:LinearLayout
@@ -118,6 +128,21 @@ class MainActivity : Activity() {
         postgres = PostgresWorkspace(this,vault,::core,{ hosts },{ trusted },
             { if (light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme }, { renderHosts();changed() }) { vaultReady && !syncBusy }
         zmodem = ZmodemTransfers(this,{core(it)},{notice(it)})
+        appLock = runCatching { AppLock(vault) }.getOrNull()
+        locked = appLock?.enabled != false
+        updateCapturePolicy()
+        if (!locked) startWorkspace()
+    }
+
+    private fun updateCapturePolicy() {
+        val protect = appLock?.enabled != false
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!protect)
+        if (protect) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    private fun startWorkspace() {
+        workspaceStarted = true
         try { readWorkspace();hosts = JSONArray(vault.read("hosts.v1") ?: "[]");trusted = JSONObject(vault.read("trust.v1") ?: "{}") }
         catch (_:Exception) { vaultReady = false;notice(L("安全存储读取失败，禁止覆盖已有资料；仍可取消保存后临时连接。")) }
         buildWorkspace()
@@ -372,6 +397,10 @@ class MainActivity : Activity() {
                 }
                 menu.add(L("全部展开")).setOnMenuItemClickListener { collapsedGroups.clear();renderHosts();true }
                 menu.add(L("全部折叠")).setOnMenuItemClickListener { collapsedGroups.addAll(folders);renderHosts();true }
+                if (!wide) {
+                    menu.add(syncCaption.ifEmpty { L("同步") }).setOnMenuItemClickListener { syncDialog(); true }
+                    menu.add(L("设置")).setOnMenuItemClickListener { settingsDialog(); true }
+                }
             }.show()
         })
         hostPane.addView(header)
@@ -486,6 +515,11 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s:android.text.Editable?) {}
         })
         hostPane.addView(ScrollView(this).apply { addView(list) },LinearLayout.LayoutParams(-1,0,1f))
+        render(hostQuery)
+        if (!wide) {
+            syncLabel = null
+            return
+        }
         val bottom=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
         bottom.addView(label(L("设置"),13f,secondary).apply {
             setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_settings,0,0,0)
@@ -502,7 +536,6 @@ class MainActivity : Activity() {
         line(hostPane)
         bottom.addView(syncLabel,LinearLayout.LayoutParams(-2,dp(48)))
         hostPane.addView(bottom)
-        render(hostQuery)
     }
     private fun showEmptySession() {
         toolbar.visibility=View.VISIBLE
@@ -574,7 +607,7 @@ class MainActivity : Activity() {
         }
         revealPassword=button(L("显示 SSH 密码")) {
             if(passwordVisible) {setPasswordVisible(false);return@button}
-            val saved=try {globalSyncPassword()} catch(_:Exception) {notice(L("无法读取全局加密密码"));return@button}
+            val saved=try {vault.unifiedPassword()} catch(_:Exception) {notice(L("无法读取全局加密密码"));return@button}
             if(saved.isEmpty()) {setPasswordVisible(true);return@button}
             val (verification,verificationScroll)=form()
             verification.addView(label(L("输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。"),12f,secondary))
@@ -848,6 +881,10 @@ class MainActivity : Activity() {
             @android.annotation.SuppressLint("GestureBackNavigation")
             @Deprecated("Legacy back dispatch; Android 13 and later use the registered callback")
             override fun onBackPressed() {closeSettingsPage()}
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                super.onWindowFocusChanged(hasFocus)
+                if (hasFocus) SyncKeyClipboard.clearExpired(this@MainActivity)
+            }
         }.also { window ->
             settingsWindow=window
             window.setCanceledOnTouchOutside(false)
@@ -904,11 +941,125 @@ class MainActivity : Activity() {
         }
         row(L("外观"),L(if(light) "亮色" else "暗色"),R.drawable.ic_settings) {appearanceDialog()}
         row(L("终端"),L("等宽字体")+" · "+preferences.getFloat("terminalSize",if(wide) 14f else 11f).toInt()+" sp",R.drawable.ic_terminal) {terminalSettings()}
+        row(L("安全"), L(if (appLock?.enabled == true) "应用锁已开启" else "应用锁已关闭"), R.drawable.ic_lock) { securitySettings() }
         row(L("同步"),"S3 / R2 · OneDrive",R.drawable.ic_sync) {syncDialog()}
         row(L("语言"),when(Localization.language) {"en"->"English";"zh"->"简体中文";else->L("跟随系统")},R.drawable.ic_language) {languageDialog()}
         row(L("关于"),"PocketSSH",R.drawable.ic_settings) {aboutDialog()}
         page=settingsPage(L("设置"),ScrollView(this).apply {addView(body)})
     }
+    private enum class LockChange { ENABLE, CHANGE, DISABLE, BIOMETRIC }
+
+    private fun securitySettings() {
+        val gate = appLock ?: return
+        val (body, scroll) = form()
+        body.setBackgroundColor(chromeBackground)
+        fun toggle(title: String, checked: Boolean, change: LockChange) {
+            val control = Switch(this).apply {
+                text = title
+                textSize = 16f * interfaceScale
+                isChecked = checked
+                setTextColor(primary)
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = surface(panel, 12)
+                minimumHeight = dp(56)
+                setOnClickListener {
+                    isChecked = checked
+                    changeLock(gate, change)
+                }
+            }
+            body.addView(control, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        }
+        toggle(L("打开时验证统一加密密码"), gate.enabled, if (gate.enabled) LockChange.DISABLE else LockChange.ENABLE)
+        body.addView(label(L("启动或从后台返回时，使用与同步相同的统一加密密码解锁。"), 13f, secondary))
+        if (gate.enabled) {
+            if (gate.canChangeLocally()) {
+                body.addView(button(L("修改统一加密密码")) { changeLock(gate, LockChange.CHANGE) })
+            } else {
+                body.addView(label(L("同步成功后，解锁将使用同步时保存的加密密码。"), 13f, secondary))
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                toggle(L("生物识别解锁"), gate.biometric, LockChange.BIOMETRIC)
+                body.addView(label(L("可使用系统已录入的生物识别解锁，也可随时输入统一加密密码。"), 13f, secondary))
+            }
+        }
+        settingsPage(L("安全"), scroll) { settingsDialog() }
+    }
+
+    private fun changeLock(gate: AppLock, change: LockChange) {
+        val (body, scroll) = form()
+        fun secret(title: String) = field(body, title, secret = true).apply {
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        val hasPassword = try { vault.unifiedPassword().isNotEmpty() }
+            catch (_: Exception) { notice(L("无法读取全局加密密码")); return }
+        val creating = !hasPassword || change == LockChange.CHANGE
+        val current = if (hasPassword) secret(L("统一加密密码")) else null
+        val next = if (creating) secret(L("新加密密码")) else null
+        val confirm = if (creating) secret(L("确认密码")) else null
+        if (creating) body.addView(label(L("至少 6 个字符。应用解锁、同步和查看 SSH 密码共用此密码。"), 13f, secondary))
+        val title = when (change) {
+            LockChange.ENABLE -> L(if (creating) "设置统一加密密码" else "验证统一加密密码")
+            LockChange.CHANGE -> L("修改统一加密密码")
+            LockChange.DISABLE -> L("关闭应用锁")
+            LockChange.BIOMETRIC -> L(if (gate.biometric) "关闭生物识别" else "启用生物识别")
+        }
+        val prompt = AlertDialog.Builder(this).setTitle(title).setView(scroll)
+            .setNegativeButton(L("取消"), null).setPositiveButton(L("确认"), null).create()
+        securityPrompt = prompt
+        prompt.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        prompt.setOnDismissListener {
+            listOfNotNull(current, next, confirm).forEach { it.text.clear() }
+            if (securityPrompt === prompt) securityPrompt = null
+        }
+        prompt.show()
+        val submit = prompt.getButton(AlertDialog.BUTTON_POSITIVE)
+        fun persist(action: () -> Unit) {
+            if (destroyed || locked || !prompt.isShowing) return
+            try {
+                action()
+                updateCapturePolicy()
+                prompt.dismiss()
+                securitySettings()
+            } catch (_: Exception) {
+                submit.isEnabled = true
+                notice(L("安全存储写入失败"))
+            }
+        }
+        submit.setOnClickListener {
+            if (next != null && (Character.codePointCount(next.text, 0, next.length()) < 6 ||
+                    next.text.isBlank() || !android.text.TextUtils.equals(next.text, confirm?.text))) {
+                confirm?.error = L("密码至少 6 个字符，且两次一致")
+                return@setOnClickListener
+            }
+            try {
+                if (current != null && !gate.matches(current.text)) {
+                    current.error = L("统一加密密码不正确")
+                    return@setOnClickListener
+                }
+            } catch (_: Exception) {
+                notice(L("无法读取全局加密密码"))
+                return@setOnClickListener
+            }
+            submit.isEnabled = false
+            when (change) {
+                LockChange.ENABLE, LockChange.CHANGE -> persist {
+                    gate.enable(next?.text?.toString(), change == LockChange.CHANGE)
+                }
+                LockChange.DISABLE -> persist { gate.disable() }
+                LockChange.BIOMETRIC -> if (gate.biometric) persist { gate.setBiometric(false) }
+                else gate.authenticate(this, true) { success ->
+                    if (success) persist { gate.setBiometric(true) }
+                    else {
+                        submit.isEnabled = true
+                        notice(L("未完成生物识别，请检查系统录入并重试"))
+                    }
+                }
+            }
+        }
+    }
+
     private fun aboutDialog() {
         @Suppress("DEPRECATION")
         val info=packageManager.getPackageInfo(packageName,0)
@@ -1104,15 +1255,6 @@ class MainActivity : Activity() {
         form.addView(label(L("更改即时生效，仅保存在本机。"),12f,secondary));refresh(false)
         settingsPage(L("终端"),ScrollView(this).apply { addView(form) }) {settingsDialog()}
     }
-    private fun globalSyncPassword():String {
-        vault.read("sync-password.v1")?.let {return it}
-        val active=if(vault.read("sync-provider.v1")=="onedrive") "onedrive-auto.v1" else "autosync.v1"
-        for(key in listOf(active,"autosync.v1","onedrive-auto.v1").distinct()) {
-            val password=JSONObject(vault.read(key) ?: "{}").optString("password")
-            if(password.isNotEmpty()) {vault.write("sync-password.v1",password);return password}
-        }
-        return ""
-    }
     private fun syncField(parent:LinearLayout,title:String,value:String,masked:Boolean=false):EditText {
         val edit=field(parent,title,value,masked)
         val group=edit.parent as LinearLayout
@@ -1126,6 +1268,110 @@ class MainActivity : Activity() {
         edit.background=surface(chromeBackground,8);edit.minHeight=dp(44)
         return edit
     }
+    private var hideSyncKey: Runnable? = null
+
+    private fun verifySyncKey(title: String, copy: Boolean, authorized: () -> Unit) {
+        val (body, scroll) = form()
+        body.addView(label(if (copy) L("验证后将 {0} 复制到剪贴板。", title)
+            else L("验证后显示 {0}，30 秒后自动隐藏。", title), 13f, secondary))
+        val input = field(body, L("统一加密密码"), secret = true).apply {
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        val prompt = AlertDialog.Builder(this).setTitle(L("验证统一加密密码"))
+            .setView(scroll).setNegativeButton(L("取消"), null)
+            .setPositiveButton(L(if (copy) "验证并复制" else "验证并显示"), null).create()
+        securityPrompt = prompt
+        prompt.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        prompt.setOnDismissListener {
+            input.text.clear()
+            if (securityPrompt === prompt) securityPrompt = null
+        }
+        prompt.show()
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (locked || destroyed || !prompt.isShowing) return@setOnClickListener
+            val password = try { vault.unifiedPassword() } catch (_: Exception) {
+                input.error = L("无法读取全局加密密码")
+                return@setOnClickListener
+            }
+            when {
+                password.isEmpty() -> input.error = L("请先设置统一加密密码，再查看或复制密钥。")
+                !password.contentEquals(input.text) -> input.error = L("统一加密密码不正确")
+                else -> {
+                    prompt.dismiss()
+                    authorized()
+                }
+            }
+        }
+    }
+
+    private fun syncKeyField(parent: LinearLayout, title: String, initial: String): EditText {
+        val edit = syncField(parent, title, initial, true).apply {
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        val group = edit.parent as LinearLayout
+        group.removeView(edit)
+        val row = LinearLayout(this).apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(edit, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        group.addView(row)
+        fun icon(resource: Int, description: String) = ImageButton(this, null, android.R.attr.borderlessButtonStyle).apply {
+            setImageResource(resource)
+            contentDescription = description
+            setColorFilter(secondary)
+            setPadding(0, 0, 0, 0)
+            row.addView(this, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        val eye = icon(R.drawable.ic_eye, L("显示 {0}", title))
+        val copy = icon(R.drawable.ic_copy, L("复制 {0}", title))
+        var revealed = false
+        fun display(visible: Boolean) {
+            revealed = visible
+            val start = edit.selectionStart
+            val end = edit.selectionEnd
+            edit.transformationMethod = if (visible) null else android.text.method.PasswordTransformationMethod.getInstance()
+            if (start >= 0 && end >= 0) edit.setSelection(start, end)
+            eye.setImageResource(if (visible) R.drawable.ic_eye_off else R.drawable.ic_eye)
+            eye.contentDescription = if (visible) L("隐藏 {0}", title) else L("显示 {0}", title)
+        }
+        val hide = object : Runnable {
+            override fun run() {
+                handler.removeCallbacks(this)
+                display(false)
+                if (hideSyncKey === this) hideSyncKey = null
+            }
+        }
+        eye.setOnClickListener {
+            if (revealed) hide.run()
+            else if (edit.text.isNotEmpty()) {
+                hideSyncKey?.run()
+                verifySyncKey(title, false) {
+                    if (edit.isShown) {
+                        display(true)
+                        hideSyncKey = hide
+                        handler.postDelayed(hide, 30_000)
+                    }
+                }
+            }
+        }
+        copy.setOnClickListener {
+            if (edit.text.isEmpty()) return@setOnClickListener
+            fun copyValue() {
+                if (!edit.isShown || edit.text.isEmpty()) return
+                try {
+                    SyncKeyClipboard.copy(this, edit.text.toString())
+                    if (android.os.Build.VERSION.SDK_INT < 33) notice(L("已复制"))
+                } catch (_: Exception) { notice(L("复制失败")) }
+            }
+            if (revealed) copyValue() else verifySyncKey(title, true, ::copyValue)
+        }
+        return edit
+    }
+
     private fun syncDisclosure(parent:LinearLayout,title:String,section:LinearLayout):(Boolean)->Unit {
         val arrow=ImageView(this).apply {setImageResource(R.drawable.ic_chevron);setColorFilter(secondary)}
         val header=LinearLayout(this).apply {
@@ -1156,7 +1402,7 @@ class MainActivity : Activity() {
     }
     private fun syncDialog(preferred:String?=null) {
         if(!vaultReady || syncBusy) {notice(L("安全存储不可用或同步正在进行"));return}
-        val saved=try {globalSyncPassword()} catch(_:Exception) {notice(L("无法读取全局加密密码"));return}
+        val saved=try {vault.unifiedPassword()} catch(_:Exception) {notice(L("无法读取全局加密密码"));return}
         val (body,scroll)=form()
         body.setPadding(dp(20),0,dp(20),dp(12));body.setBackgroundColor(chromeBackground)
         body.isFocusableInTouchMode=true
@@ -1201,6 +1447,7 @@ class MainActivity : Activity() {
         val connected=try {oneDrive.connected()} catch(_:Exception) {false}
         val driveAction=oneDrivePane(drive,body,dialog,connected,::validatedPassword)
         fun select(useDrive:Boolean) {
+            hideSyncKey?.run()
             drive.visibility=if(useDrive) View.VISIBLE else View.GONE
             s3.visibility=if(useDrive) View.GONE else View.VISIBLE
             for(i in 0 until tabs.childCount) {
@@ -1223,6 +1470,7 @@ class MainActivity : Activity() {
         }
         select((preferred ?: runCatching { vault.read("sync-provider.v1") }.getOrNull())=="onedrive")
         dialog.setOnDismissListener {
+            hideSyncKey?.run()
             password.text.clear();confirm.text.clear()
             fun clearInputs(view:View) {
                 if(view is EditText) view.text.clear()
@@ -1283,7 +1531,7 @@ class MainActivity : Activity() {
     }
     override fun onNewIntent(intent:android.content.Intent) {
         super.onNewIntent(intent);setIntent(intent)
-        if(intent.data?.scheme=="msauth") handleOneDriveCallback(intent.data.toString())
+        if (!locked && workspaceStarted && intent.data?.scheme=="msauth") handleOneDriveCallback(intent.data.toString())
     }
     private fun handleOneDriveCallback(callback:String) {
         if(!vaultReady) {notice(L("安全存储读取失败，请恢复后重新登录"));return}
@@ -1311,8 +1559,8 @@ class MainActivity : Activity() {
         endpoint.hint=L("包含 Bucket 的 HTTPS 地址")
         val region=syncField(form,"Region",config.optString("region"))
         val prefix=syncField(form,L("目录前缀"),config.optString("prefix","PocketSSH"))
-        val access=syncField(form,"Access Key",config.optString("accessKey"))
-        val secret=syncField(form,"Secret Key",config.optString("secretKey"),true)
+        val access=syncKeyField(form,"Access Key",config.optString("accessKey"))
+        val secret=syncKeyField(form,"Secret Key",config.optString("secretKey"))
         val advanced=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         val expandAdvanced=syncDisclosure(form,L("高级设置"),advanced)
         val bucket=syncField(advanced,"Bucket",config.optString("bucket"))
@@ -1365,6 +1613,17 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 93) {
+            if (resultCode == RESULT_OK) {
+                appLock = runCatching { AppLock(vault) }.getOrNull()
+                locked = appLock == null
+            }
+            return
+        }
+        if (locked) pendingResult = { receiveResult(requestCode, resultCode, data) }
+        else receiveResult(requestCode, resultCode, data)
+    }
+    private fun receiveResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         if(requestCode==82) { if(resultCode==RESULT_OK) data?.data?.let { noteEditor?.importImage(it) };return }
         if(postgres.exportResult(requestCode,resultCode,data)) return
         if(zmodem.result(requestCode,resultCode,data)) return
@@ -1385,6 +1644,7 @@ class MainActivity : Activity() {
     }
     override fun onConfigurationChanged(config:android.content.res.Configuration) {
         super.onConfigurationChanged(config)
+        if (!workspaceStarted || locked) return
         hostPane.layoutParams=LinearLayout.LayoutParams(if(wide) dp(280) else -1,-1)
         val current=selected
         if(current!=null) showSession(current) else showHosts()
@@ -1394,6 +1654,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() { navigateBack() }
     private fun navigateBack() {
+        if (locked) { moveTaskToBack(true); return }
         if(selected!=null && !wide) showHosts()
         else if(sessions.any { !it.closed }) AlertDialog.Builder(this).setTitle(L("退出 PocketSSH？"))
             .setMessage(L("退出将断开所有 SSH 会话。")).setNegativeButton(L("取消"),null)
@@ -1401,7 +1662,7 @@ class MainActivity : Activity() {
         else finish()
     }
     override fun finish() {
-        if(exitReady || !vaultReady || destroyed) { super.finish();return }
+        if(!workspaceStarted || exitReady || !vaultReady || destroyed) { super.finish();return }
         if(syncBusy) { exitRequested=true;showQuitProgress();return }
         automaticSync(true)
     }
@@ -1465,8 +1726,51 @@ class MainActivity : Activity() {
             .setNegativeButton(L("取消退出"),null).setPositiveButton(L("仍然退出")) { _,_->exitReady=true;finish() }.show()
         else notice(message)
     }
-    override fun onPause() { noteEditor?.save();super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        if (locked) {
+            startActivityForResult(android.content.Intent(this, UnlockActivity::class.java), 93)
+            return
+        }
+        curtain?.dismiss()
+        curtain = null
+        if (!workspaceStarted) startWorkspace()
+        else if (intent.data?.scheme == "msauth") handleOneDriveCallback(intent.data.toString())
+        val result = pendingResult
+        pendingResult = null
+        result?.invoke()
+    }
+
+    override fun onStop() {
+        securityPrompt?.dismiss()
+        appLock?.cancel()
+        if (!isFinishing && appLock?.enabled != false) {
+            locked = true
+            if (workspaceStarted && curtain == null) {
+                curtain = android.app.Dialog(this, if (light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme).apply {
+                    setCancelable(false)
+                    setContentView(View(this@MainActivity).apply { setBackgroundColor(chromeBackground) })
+                    window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    show()
+                }
+            }
+        }
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) SyncKeyClipboard.clearExpired(this)
+    }
+
+    override fun onPause() {
+        hideSyncKey?.run()
+        noteEditor?.save()
+        super.onPause()
+    }
     override fun onDestroy() {
+        curtain?.dismiss()
+        appLock?.cancel()
         handler.removeCallbacks(deferredSync);noteEditor?.dispose()
         hideQuitProgress()
         zmodem.destroy()

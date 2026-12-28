@@ -176,6 +176,22 @@ import CoreText
         focusSelected()
     }
 }
+@MainActor private func verifyForDisclosure(_ detail: String, action: String = L("验证并显示")) throws -> Bool {
+    let alert = NSAlert()
+    alert.messageText = L("验证统一加密密码")
+    alert.informativeText = detail
+    let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+    field.placeholderString = L("统一加密密码")
+    alert.accessoryView = field
+    alert.addButton(withTitle: action)
+    alert.addButton(withTitle: L("取消"))
+    alert.window.initialFirstResponder = field
+    defer { field.stringValue = "" }
+    guard alert.runModal() == .alertFirstButtonReturn else { return false }
+    try Vault.store.verifyPassword(field.stringValue)
+    return true
+}
+
 struct ConnectSheet: View {
     @Environment(\.locale) private var uiLocale
     @Environment(\.dismiss) var dismiss
@@ -208,19 +224,10 @@ struct ConnectSheet: View {
     }
     private func togglePasswordVisibility() {
         if passwordVisible { passwordVisible = false; return }
-        let alert = NSAlert()
-        alert.messageText = L("验证统一加密密码")
-        alert.informativeText = L("输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。")
-        let field = NSSecureTextField(frame:NSRect(x:0,y:0,width:300,height:24))
-        field.placeholderString = L("统一加密密码")
-        alert.accessoryView = field
-        alert.addButton(withTitle:L("验证并显示")); alert.addButton(withTitle:L("取消"))
-        alert.window.initialFirstResponder = field
-        defer { field.stringValue = "" }
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
-            try Vault.store.verifyPassword(field.stringValue)
-            error = ""; passwordVisible = true
+            guard try verifyForDisclosure(L("输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。")) else { return }
+            error = ""
+            passwordVisible = true
         } catch { self.error = L("加密密码验证失败，SSH 密码保持隐藏") }
     }
     var body: some View {
@@ -400,8 +407,8 @@ struct SyncSheet: View {
                 SyncField("Region") {TextField(L("存储区域"),text:$config.region)}
                 SyncField(L("目录前缀")) {TextField("PocketSSH",text:$config.prefix)}
             }
-            SyncField("Access Key") {TextField(L("访问密钥 ID"),text:$config.accessKey)}
-            SyncField("Secret Key") {SecureField(L("访问密钥"),text:$config.secretKey)}
+            SyncKeyField(title: "Access Key", placeholder: L("访问密钥 ID"), value: $config.accessKey)
+            SyncKeyField(title: "Secret Key", placeholder: L("访问密钥"), value: $config.secretKey)
             DisclosureGroup(L("高级设置")) { TextField(L("Bucket（无法识别地址时填写，路径式访问）"),text:$config.bucket) }
             if !status.isEmpty {
                 Text(Localization.message(status)).font(.caption).foregroundStyle(Chrome.secondary).textSelection(.enabled)
@@ -425,9 +432,89 @@ struct SyncSheet: View {
             Button(L("取消"),role:.cancel) {}
             Button(L("用本机资料重建"),role:.destructive) {run(test:false,rebuild:true)}
         } message: {Text(L("{0}\n\n目标：{1}\n目录：{2}\n本机主机：{3} 台\n将用当前本机资料及输入的密码覆盖云端加密资料。仅存在于云端的资料不会合并，当前云端文件会被替换；其他设备需要使用新版客户端和相同密码。" ,rebuildReason,config.endpoint,config.prefix,workspace.hosts.count))}
-        .onDisappear { config.secretKey = "" }
+        .onDisappear { config.accessKey = ""; config.secretKey = "" }
     }
 }
+private struct SyncKeyField: View {
+    let title: String
+    let placeholder: String
+    @Binding var value: String
+    @State private var revealed = false
+    @State private var copied = false
+    @State private var failure = ""
+
+    private func authorize(copy: Bool) -> Bool {
+        if revealed { return true }
+        do {
+            return try verifyForDisclosure(
+                copy ? L("验证后将 {0} 复制到剪贴板。", title) : L("验证后显示 {0}，30 秒后自动隐藏。", title),
+                action: copy ? L("验证并复制") : L("验证并显示")
+            )
+        } catch {
+            failure = L("统一加密密码不正确")
+            return false
+        }
+    }
+
+    private func copyKey() {
+        guard authorize(copy: true), !value.isEmpty else { return }
+        let board = NSPasteboard.general
+        board.prepareForNewContents(with: .currentHostOnly)
+        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        guard board.setString(value, forType: .string) else {
+            failure = L("复制失败")
+            return
+        }
+        copied = true
+        let revision = board.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            if NSPasteboard.general.changeCount == revision { NSPasteboard.general.clearContents() }
+        }
+    }
+
+    var body: some View {
+        SyncField(title) {
+            HStack(spacing: 8) {
+                if revealed { TextField(placeholder, text: $value) }
+                else { SecureField(placeholder, text: $value) }
+                Button {
+                    if revealed { revealed = false }
+                    else { revealed = authorize(copy: false) }
+                } label: {
+                    Image(systemName: revealed ? "eye.slash" : "eye")
+                }
+                .help(revealed ? L("隐藏 {0}", title) : L("显示 {0}", title))
+                .accessibilityLabel(revealed ? L("隐藏 {0}", title) : L("显示 {0}", title))
+                .disabled(value.isEmpty && !revealed)
+                Button(action: copyKey) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                }
+                .help(copied ? L("已复制") : L("复制 {0}", title))
+                .accessibilityLabel(copied ? L("已复制") : L("复制 {0}", title))
+                .disabled(value.isEmpty)
+            }
+            .buttonStyle(.borderless)
+        }
+        .task(id: revealed) {
+            guard revealed else { return }
+            try? await Task.sleep(for: .seconds(30))
+            if !Task.isCancelled { revealed = false }
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            revealed = false
+        }
+        .onDisappear { revealed = false; copied = false }
+        .alert(failure, isPresented: Binding(get: { !failure.isEmpty }, set: { if !$0 { failure = "" } })) {
+            Button(L("确认")) { failure = "" }
+        }
+    }
+}
+
 private struct SyncField<Content:View>:View {
     @Environment(\.locale) private var uiLocale
     let title:String
