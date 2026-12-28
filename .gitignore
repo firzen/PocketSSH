@@ -7,7 +7,5 @@
 .DS_Store
 
 *.iml
-/windows/**/bin/
-/windows/**/obj/
 
 /editor/node_modules/

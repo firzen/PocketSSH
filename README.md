@@ -5,13 +5,13 @@
 <h1 align="center">PocketSSH</h1>
 <p align="center"><strong>A cross-platform SSH client that keeps connection data in sync.</strong></p>
 
-PocketSSH combines saved hosts, tabbed terminals and encrypted cloud sync. Android and macOS 0.7.2 use incremental workspace V4. Upgrade both devices before resuming edits. Windows cloud sync is still in development.
+PocketSSH combines saved hosts, tabbed terminals and encrypted cloud sync. Android and macOS 0.7.2 use incremental workspace V4. Upgrade both devices before resuming edits. The Windows client is discontinued and no longer receives updates.
 
 ## Highlights
 
 - **Encrypted workspace sync.** Use S3, Cloudflare R2 or OneDrive to sync saved data between devices running the same workspace format. Running sessions remain on their original device.
 - **A workspace for multiple servers.** Group and search saved hosts, open quick connections, and switch between session tabs. Disconnect or reconnect individual sessions without leaving the workspace.
-- **Native interfaces on each platform.** SwiftUI on macOS, Kotlin on Android, and an initial WPF client on Windows share a Rust core. Android adapts from phone navigation to a side-by-side host list and terminal on wider screens.
+- **Native interfaces on each platform.** SwiftUI on macOS and Kotlin on Android share a Rust core. Android adapts from phone navigation to a side-by-side host list and terminal on wider screens.
 - **A terminal built for daily work.** UTF-8, wide characters, colors, alternate screen, bracketed paste, resizing, and scrollback. macOS adds drag selection and familiar keyboard shortcuts; Android provides a shortcut row for control sequences and navigation.
 - **File transfers alongside the shell.** Drag Finder files onto a macOS terminal for SFTP upload, or use remote `rz` / `sz` for ZMODEM transfers on macOS and Android, including nested SSH sessions.
 - **Encrypted data, self-managed storage.** Cloud data uses Argon2id and XChaCha20-Poly1305. Confirm host fingerprints before connecting, and authenticate with passwords or private keys, including passphrase-protected keys.
@@ -25,7 +25,6 @@ Download the latest build from [GitHub Releases](https://github.com/firzen/Pocke
 
 - **macOS 14+:** separate Apple Silicon (ARM64) and Intel (x86_64) ZIPs containing `PocketSSH.app`; ad-hoc signed and not notarized.
 - **Android 8+:** ARM64 APK using a debug signing certificate. Updates require the same package name and signing certificate; do not uninstall to work around a signature mismatch.
-- **Windows x64:** initial unsigned WPF client with a self-contained .NET runtime. Extract the entire ZIP and run `PocketSSH.exe`. Feature limitations are listed below.
 - Verify downloads against the release's `SHA256SUMS.txt`.
 
 ## Screenshots
@@ -170,18 +169,6 @@ Output: `build/PocketSSH-android-arm64-debug.apk`. The original APK is also avai
 
 Currently built for ARM64 only, with Android 8.0 (API 26) as the minimum version and a debug signing certificate.
 
-### Windows (in development)
-
-The initial WPF / C# Windows client reuses the Rust core through its C ABI. It includes saved hosts, groups and search, session tabs, password/private-key authentication, host fingerprint verification, and terminal rendering/input. Local workspace data is encrypted with Windows DPAPI for the current user.
-
-On Windows x64, install the .NET 10 SDK, Rust MSVC toolchain, and Visual Studio C++ Build Tools, then run:
-
-```powershell
-./scripts/build-windows.ps1
-```
-
-Output: `build/PocketSSH-windows-x64.zip`, containing a self-contained app and the Rust DLL. The Windows workflow builds the package and runs core tests. Windows CI checks the packaged Rust core and WPF startup; interactive Windows UI/SSH verification is still pending. Cloud sync, transfer UI, terminal selection, appearance settings, and localization are not yet integrated in this client. See [Windows development notes](docs/development/windows.md).
-
 ### Checks
 
 ```sh
@@ -223,7 +210,6 @@ python3 scripts/generate-localizations.py
 core/          Rust SSH, terminal parsing, encryption, sync, and platform interfaces
 macos/         Native SwiftUI / AppKit interface
 android/       Native Kotlin interface
-windows/       Native WPF / C# Windows interface (in development)
 localization/  Shared translation catalog
 scripts/       Builds, relaunching, catalog generation, and local regressions
 docs/          Design, migration, and validation notes
