@@ -6,7 +6,7 @@
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 <p align="center"><strong>SSH terminals, PostgreSQL, Markdown notes and TOTP codes in one encrypted workspace.</strong></p>
 <p align="center">
-  <a href="https://firzen.github.io/PocketSSH/">Official website</a> ·
+  <a href="https://pocketssh.github.io/">Official website</a> ·
   <a href="https://github.com/firzen/PocketSSH/releases/latest">Download for macOS and Android</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="#encrypted-sync">Encrypted sync</a> ·
