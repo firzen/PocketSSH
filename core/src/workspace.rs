@@ -708,13 +708,16 @@ mod tests {
         let mut local = r.clone();
         local["hosts"] = json!([]);
         local["postgres"] = json!([]);
-        let mut base = Baseline::default();
-        base.deletions = serde_json::from_value(
+        let deletions = serde_json::from_value(
             workspace_deletion(&json!({"kind":"ssh","item":r["hosts"][0],"receipts":{}})).unwrap()
                 ["receipts"]
                 .take(),
         )
         .unwrap();
+        let base = Baseline {
+            deletions,
+            ..Baseline::default()
+        };
         let next = Snapshot::from_request(&local)
             .unwrap()
             .merge(&remote, &base)

@@ -171,7 +171,7 @@ fn encode(
                 digest.clone(),
                 Body {
                     id,
-                    key: B64.encode(&*key),
+                    key: B64.encode(key.as_slice()),
                     digest: digest.clone(),
                 },
             );
