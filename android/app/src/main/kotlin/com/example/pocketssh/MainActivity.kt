@@ -550,12 +550,22 @@ class MainActivity : Activity() {
                     if (!directory) {
                         info.setPadding(0, dp(8), 0, dp(8))
                         info.addView(lineText(detail + (if(categoryView) " · " + (if(item.folder=="未分组") L("未分组") else item.folder) else ""), 12f, secondary).apply {
-                            maxLines = 2
+                            maxLines = if(index == -3) 1 else 2
                             setPadding(0, dp(3), 0, 0)
                             setLineSpacing(dp(2).toFloat(), 1f)
                         })
                     }
                     row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+                    if(index == -3) {
+                        val preview=label("",if(directory) 14f else 20f).apply {
+                            typeface=Typeface.MONOSPACE
+                            maxLines=1
+                            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+                            isSaveEnabled=false
+                        }
+                        authenticators.bindPreview(preview,host)
+                        row.addView(preview,LinearLayout.LayoutParams(-2,-2))
+                    }
                     if(index<0 && pages.items.any { it.id==host.optString("id") && it.icon==icon })
                         row.addView(View(this).apply { background=surface(mint,4); contentDescription=L("已打开") },LinearLayout.LayoutParams(dp(8),dp(8)))
                     if(index>=0 && sessions.any { !it.closed && !it.frame.optBoolean("ended") && it.frame.optString("status")=="已连接" && it.host.optString("id")==host.optString("id") })

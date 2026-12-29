@@ -70,6 +70,29 @@ struct AuthenticatorEditor:View {
     }
 }
 
+struct AuthenticatorSidebarPreview:View {
+    let profile:AuthenticatorProfile
+    let compact:Bool
+    @Environment(\.scenePhase) private var phase
+    @ObservedObject private var prefs = AppPreferences.shared
+
+    var body:some View {
+        TimelineView(.periodic(from:.now,by:1)) { context in
+            let result = phase == .active ? try? Core.call(["op":"authenticator_code","item":profile.json,"timestamp":Int(context.date.timeIntervalSince1970)]) : nil
+            let remaining = result?["remaining"] as? Int ?? 0
+            let tint:Color = remaining <= 5 && result != nil ? .yellow : .primary
+            Text(result?["code"] as? String ?? String(repeating:"•",count:profile.digits))
+                .font(.system(size:(compact ? 12 : 14)+prefs.interfaceSize,weight:.medium,design:.monospaced))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+            .fixedSize()
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(Text(L("验证码")))
+            .accessibilityValue(Text(result?["code"] as? String ?? "–"))
+        }
+    }
+}
+
 struct AuthenticatorPanel:View {
     let profile:AuthenticatorProfile
     let edit:()->Void

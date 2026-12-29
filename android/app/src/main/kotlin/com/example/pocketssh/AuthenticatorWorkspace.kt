@@ -36,6 +36,29 @@ internal class AuthenticatorWorkspace(
     private fun message(text:String)=Toast.makeText(activity,Localization.message(text),Toast.LENGTH_LONG).show()
     private fun failure(error:Throwable)=message(error.message ?: L("验证器资料无效"))
     fun connections()=JSONArray(vault.read(AUTHENTICATOR_ACCOUNT) ?: "[]").records()
+    fun bindPreview(view:TextView,item:JSONObject) {
+        val hidden="•".repeat(item.optInt("digits",6))
+        val normalColors=view.textColors
+        val tick=object:Runnable {
+            override fun run() {
+                if(closed || !view.isAttachedToWindow) return
+                val result=if(view.isShown && activity.hasWindowFocus())
+                    runCatching {core(op("authenticator_code",item))}.getOrNull() else null
+                view.text=result?.optString("code") ?: hidden
+                view.setTextColor(if(result!=null && result.getInt("remaining")<=5)
+                    android.content.res.ColorStateList.valueOf(0xffe89a4b.toInt()) else normalColors)
+                handler.postDelayed(this,1000)
+            }
+        }
+        view.text=hidden
+        view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v:View) {handler.post(tick)}
+            override fun onViewDetachedFromWindow(v:View) {
+                handler.removeCallbacks(tick)
+                view.text=hidden
+            }
+        })
+    }
     fun validateStored() {
         val values=connections()
         require(values.map { it.getString("id") }.toSet().size==values.size) { L("验证器资料无效") }

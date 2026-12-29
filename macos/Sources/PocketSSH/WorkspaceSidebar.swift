@@ -54,6 +54,9 @@ struct SidebarProjectRow<Status:View>:View {
                 }
             }
             Spacer(minLength:0)
+            if case .authenticator(let profile) = item {
+                AuthenticatorSidebarPreview(profile:profile,compact:directory)
+            }
             status()
         }
         .padding(.leading,32).padding(.trailing,8)
