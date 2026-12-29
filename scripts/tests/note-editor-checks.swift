@@ -6,8 +6,55 @@ func check(_ value:Bool,_ what:String) throws {
     if !value { throw CoreFailure(message:what) }
 }
 
+private final class TestBridge:NSObject,WKScriptMessageHandler {
+    func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {}
+}
+
 @main struct NoteChecks {
+    // Test the Windows JS route without a network request or real user attachments.
+    @MainActor static func windowsImageRoute() async throws {
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(TestBridge(),name:"note")
+        config.userContentController.addUserScript(WKUserScript(source:"""
+        window.pocketPrewarm=true
+        window.chrome={webview:new EventTarget()}
+        window.webkit={messageHandlers:{note:{postMessage:m=>{window.lastMessage=m.type}}}}
+        """,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+        let page = Bundle.main.url(forResource:"index",withExtension:"html",subdirectory:"Editor")!
+        let web = WKWebView(frame:NSRect(x:0,y:0,width:900,height:550),configuration:config)
+        web.loadFileURL(page,allowingReadAccessTo:page.deletingLastPathComponent())
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("!!window.notes") as? Bool) == true { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        let ok=try await web.evaluateJavaScript(#"""
+        (()=>{
+          const root="https://attachments.pocketssh.invalid/",id="a".repeat(64),requests=[]
+          Object.defineProperty(HTMLImageElement.prototype,"src",{set(url){requests.push(url)}})
+          const o={mode:"live",text:"![shot](attachment://"+id+")",attachmentRoot:root,
+            labels:{retryImage:"retry"},phrases:{},font:"Consolas",size:-1,position:[0,0,0]}
+          if(!document.body.inert)return false
+          const deliver=data=>chrome.webview.dispatchEvent(new MessageEvent("message",{data}))
+          const empty=document.querySelector("article .tiptap")
+          if(!empty||empty.textContent!=="")return false
+          deliver(o)
+          if(window.lastMessage!=="started"||!document.body.inert||document.querySelector("article .tiptap")!==empty)return false
+          deliver(true)
+          if(document.body.inert)return false
+          const image=()=>document.querySelector("article img.note-image")
+          if(!image()||requests[0]!==root+id)return false
+          image().dispatchEvent(new Event("error"))
+          document.querySelector("article button.remote-image").click()
+          if(!image()||requests[1]!==root+id)return false
+          notes.configure({...o,mode:"source"})
+          return notes.snapshot().text===o.text && document.documentElement.style.getPropertyValue("--size")==="14px"
+        })()
+        """#)
+        try check(ok as? Bool == true,"Windows attachment URL, retry or Markdown source changed")
+    }
+
     @MainActor static func run() async throws {
+        try await windowsImageRoute()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:dir) }
         let vault = LocalVault(directory:dir)
@@ -302,6 +349,25 @@ func check(_ value:Bool,_ what:String) throws {
         let damaged = NoteBook(vault:vault)
         damaged.load()
         try check(!damaged.ready && !damaged.save(),"Corruption was ignored")
+        editor.mode = .live
+        try await Task.sleep(for:.milliseconds(300))
+        try check(try await js(#"""
+        (()=>{
+          const ed=document.querySelector("article .tiptap").editor
+          const sample="## Title\n\n中文 **bold** [link](https://example.invalid)\n\n- item\n- next\n\n`inline`\n\n"
+          ed.commands.setContent(sample.repeat(90),{contentType:"markdown"})
+          const matches=()=>notes.snapshot().text===ed.getMarkdown()
+          if(!matches())return false
+          for(const pos of [1,Math.floor(ed.state.doc.content.size/2),ed.state.doc.content.size-1]){
+            ed.commands.insertContentAt(pos,"示例")
+            if(!matches())return false
+          }
+          ed.commands.insertContentAt(1,[{type:"paragraph"},{type:"paragraph"}])
+          if(!matches())return false
+          ed.commands.undo()
+          return matches()
+        })()
+        """#),"Large live note differs from full Markdown serialization")
         print("PASS: Tiptap tables, search, source preservation, formatted HTML paste, ordered and bullet lists, CSS, tables, undo, shared image, delete, undo, autosave cleanup, WKWebView, image paste/drop, zoom, binary storage, deduplication, export, live/source, highlighting, offline preview, undo, encrypted autosave, reload, sync conflicts, deletion and stale/corrupt data")
     }
     @MainActor static func main() async {

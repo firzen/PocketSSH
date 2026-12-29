@@ -3,14 +3,16 @@ use russh::{
     client,
     keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
 };
-use std::{
-    os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+#[cfg(unix)]
+use std::{os::unix::fs::DirBuilderExt, path::PathBuf};
+use std::{path::Path, sync::Arc};
+#[cfg(unix)]
+use tokio::net::UnixListener;
+use tokio::task::{JoinHandle, JoinSet};
+#[cfg(windows)]
 use tokio::{
-    net::UnixListener,
-    task::{JoinHandle, JoinSet},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
 };
 use zeroize::Zeroizing;
 
@@ -27,8 +29,10 @@ impl client::Handler for PinnedKey {
     }
 }
 
+#[cfg(unix)]
 struct SocketDirectory(PathBuf);
 
+#[cfg(unix)]
 impl Drop for SocketDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -36,7 +40,10 @@ impl Drop for SocketDirectory {
 }
 
 pub struct Tunnel {
+    #[cfg(unix)]
     directory: PathBuf,
+    #[cfg(windows)]
+    sender: mpsc::Sender<TcpStream>,
     task: JoinHandle<()>,
 }
 
@@ -47,6 +54,32 @@ impl Drop for Tunnel {
 }
 
 impl Tunnel {
+    #[cfg(windows)]
+    pub async fn route<T>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        // Only a verified loopback pair reaches SSH. No persistent forwarding port.
+        let pair = async {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+            let client = TcpStream::connect(listener.local_addr()?).await?;
+            let (server, peer) = listener.accept().await?;
+            if peer != client.local_addr()? {
+                return Err(std::io::Error::other("unexpected peer"));
+            }
+            Ok((client, server))
+        };
+        let (client, server) = pair.await.map_err(|_| "无法创建 SSH 隧道套接字")?;
+        self.sender
+            .send(server)
+            .await
+            .map_err(|_| "SSH 隧道已关闭")?;
+        sqlx::__rt::POCKETSSH_SOCKET
+            .scope(std::sync::Mutex::new(Some(client)), work)
+            .await
+    }
+
+    #[cfg(unix)]
     pub fn path(&self) -> &Path {
         &self.directory
     }
@@ -57,6 +90,7 @@ impl Tunnel {
         port: u16,
         base: &Path,
     ) -> Result<Self, String> {
+        #[cfg(unix)]
         if !base.is_absolute() {
             return Err("无法创建 SSH 隧道目录".into());
         }
@@ -101,22 +135,35 @@ impl Tunnel {
             return Err("SSH 隧道认证被拒绝".into());
         }
 
-        // A private Unix socket lets SQLx keep the remote hostname for TLS validation.
-        let path = base.join(format!("pocket-pg-{:032x}", rand::random::<u128>()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|_| "无法创建 SSH 隧道目录")?;
-        let directory = SocketDirectory(path.clone());
-        let listener = UnixListener::bind(path.join(format!(".s.PGSQL.{port}")))
-            .map_err(|_| "无法创建 SSH 隧道套接字")?;
+        #[cfg(windows)]
+        let _ = base;
+        #[cfg(windows)]
+        let (sender, mut incoming) = mpsc::channel::<TcpStream>(4);
+        #[cfg(unix)]
+        let (path, directory, listener) = {
+            // A private Unix socket lets SQLx keep the remote hostname for TLS validation.
+            let path = base.join(format!("pocket-pg-{:032x}", rand::random::<u128>()));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .map_err(|_| "无法创建 SSH 隧道目录")?;
+            let directory = SocketDirectory(path.clone());
+            let listener = UnixListener::bind(path.join(format!(".s.PGSQL.{port}")))
+                .map_err(|_| "无法创建 SSH 隧道套接字")?;
+            (path, directory, listener)
+        };
         let task = tokio::spawn(async move {
+            #[cfg(unix)]
             let _directory = directory;
             let mut channels = JoinSet::new();
             loop {
+                #[cfg(unix)]
+                let accept = async { listener.accept().await.ok().map(|(stream, _)| stream) };
+                #[cfg(windows)]
+                let accept = incoming.recv();
                 tokio::select! {
-                    accepted = listener.accept(), if channels.len() < 4 => {
-                        let Ok((mut socket, _)) = accepted else { break };
+                    accepted = accept, if channels.len() < 4 => {
+                        let Some(mut socket) = accepted else { break };
                         match connection.channel_open_direct_tcpip(&host, u32::from(port), "127.0.0.1", 0).await {
                             Ok(channel) => {
                                 channels.spawn(async move {
@@ -132,7 +179,10 @@ impl Tunnel {
             }
         });
         Ok(Self {
+            #[cfg(unix)]
             directory: path,
+            #[cfg(windows)]
+            sender,
             task,
         })
     }
@@ -257,11 +307,21 @@ mod tests {
         )
         .await
         .unwrap();
+        #[cfg(unix)]
         let directory = tunnel.path().to_owned();
+        #[cfg(unix)]
         let mut socket =
             tokio::net::UnixStream::connect(directory.join(format!(".s.PGSQL.{pg_port}")))
                 .await
                 .unwrap();
+        #[cfg(windows)]
+        let mut socket = tunnel
+            .route(async {
+                Ok(sqlx::__rt::POCKETSSH_SOCKET
+                    .with(|socket| socket.lock().unwrap().take().unwrap()))
+            })
+            .await
+            .unwrap();
         socket.write_all(b"test").await.unwrap();
         let mut bytes = [0; 4];
         tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut bytes))
@@ -271,6 +331,7 @@ mod tests {
         assert_eq!(&bytes, b"test");
         drop(tunnel);
         echo.await.unwrap();
+        #[cfg(unix)]
         tokio::time::timeout(Duration::from_secs(2), async {
             while directory.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;

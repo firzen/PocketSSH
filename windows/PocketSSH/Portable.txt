@@ -1,0 +1,21 @@
+PocketSSH Windows x64 绿色版
+
+请先完整解压到当前账户可写的独立文件夹，再运行 PocketSSH.exe。
+应用在程序旁的 Data 文件夹保存资料。更新前请退出应用并备份 Data。
+更新时只替换程序文件，保留 Data，切勿把 Data 随程序分享给他人。
+
+沿用同一 Windows 账户下上一版 WindowsV4 的资料（可选）
+1. 退出新旧版本。在资源管理器地址栏输入 %LOCALAPPDATA%\PocketSSH\WindowsV4
+2. 将 workspace.enc、notes-v4、attachments、layout.json 中存在的文件和目录一同复制到程序旁新建的空 Data 文件夹。
+3. 确认 Data\workspace.enc 存在。不要多套一层 WindowsV4 文件夹。原资料和备份请保留至验证完成。
+4. 如果 Data 已有资料，请勿覆盖或混合两个工作区。WebView 为缓存，无需复制。
+
+资料仍由主密码和 Windows 当前账户的 DPAPI 保护。使用相同 Windows 用户配置可移动整个文件夹。
+换电脑或重装系统前请在原账户完成同步，并确认记得主密码。仅复制文件不能保证在新账户下解锁。
+
+Extract the whole ZIP to a writable folder and run PocketSSH.exe. Keep Data beside it.
+Exit before updating. Back up Data and never distribute it with the program.
+To reuse WindowsV4 on this Windows profile, copy workspace.enc and any notes-v4,
+attachments and layout.json from %LOCALAPPDATA%\PocketSSH\WindowsV4 into an empty Data folder.
+Do not merge workspaces. Windows DPAPI still binds the vault to the Windows profile.
+Sync before changing computers or reinstalling Windows and keep your master password.

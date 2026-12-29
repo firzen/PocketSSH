@@ -4,7 +4,7 @@ mod changes;
 mod crypto;
 #[cfg(feature = "database")]
 mod database;
-#[cfg(all(feature = "database", unix))]
+#[cfg(all(feature = "database", any(unix, windows)))]
 mod database_tunnel;
 mod onedrive;
 mod single;
@@ -96,6 +96,13 @@ fn dispatch(request: &str) -> Result<Value, String> {
         }
         "current_directory" => ssh::current_directory(id),
         "zmodem" => ssh::zmodem(id, &value),
+        "sftp_list" => ssh::sftp_list(id, text("directory")),
+        "download_file" => ssh::download_file(
+            id,
+            text("remote"),
+            text("local"),
+            value["overwrite"].as_bool().unwrap_or(false),
+        ),
         "upload_check" => ssh::upload_check(id, text("directory"), text("name")),
         "upload_file" => ssh::upload_file(
             id,

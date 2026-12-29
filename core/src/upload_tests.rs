@@ -151,6 +151,28 @@ fn actual_sftp_upload_overwrite_cancel_and_disconnect() {
         upload_check(id, dir, file.file_name().unwrap().to_str().unwrap()).unwrap()["exists"],
         true
     );
+    let list = sftp_list(id, dir).unwrap();
+    assert_eq!(
+        list["entries"][0]["name"],
+        file.file_name().unwrap().to_str().unwrap()
+    );
+    let saved = local.join("saved.bin");
+    let source = remote.join(file.file_name().unwrap());
+    let get = |replace| {
+        download_file(
+            id,
+            source.to_str().unwrap(),
+            saved.to_str().unwrap(),
+            replace,
+        )
+    };
+    get(false).unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    std::fs::write(&saved, b"keep").unwrap();
+    assert!(get(false).is_err());
+    assert_eq!(std::fs::read(&saved).unwrap(), b"keep");
+    get(true).unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
     std::fs::write(&file, b"replacement").unwrap();
     assert!(upload_file(id, file.to_str().unwrap(), dir, false).is_err());
     assert_eq!(
@@ -174,6 +196,45 @@ fn actual_sftp_upload_overwrite_cancel_and_disconnect() {
         .unwrap()
         .set_len(64 * 1024 * 1024)
         .unwrap();
+    let large_remote = remote.join("remote-large.bin");
+    std::fs::File::create(&large_remote)
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+    let destination = saved.clone();
+    let download = std::thread::spawn(move || {
+        download_file(
+            id,
+            large_remote.to_str().unwrap(),
+            destination.to_str().unwrap(),
+            true,
+        )
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = transfer_status(id, false).unwrap();
+        if state["busy"] == true && state["sent"].as_u64().unwrap() > 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    transfer_status(id, true).unwrap();
+    assert!(download.join().unwrap().unwrap_err().contains("取消"));
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    assert!(!std::fs::read_dir(&local).unwrap().any(|e| e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .ends_with(".part")));
+    // Reset progress before polling the next transfer.
+    download_file(
+        id,
+        remote.join("empty").to_str().unwrap(),
+        local.join("saved-empty").to_str().unwrap(),
+        false,
+    )
+    .unwrap();
     let bigpath = big.to_str().unwrap().to_string();
     let destination = dir.to_string();
     let upload = std::thread::spawn(move || upload_file(id, &bigpath, &destination, false));

@@ -53,7 +53,7 @@ PocketSSH 把日常运维用到的工具放在一起。你可以按服务、客�
 | macOS 14 及以上 | 根据芯片选择 Apple Silicon 或 Intel 版 ZIP。压缩包内含 `PocketSSH.app`，采用临时签名，未经 Apple 公证。 |
 | Android 8.0 及以上 | ARM64 APK，使用调试证书签名。更新时，包名和签名证书必须与原安装包一致。 |
 
-下载后，请用发布页的 `SHA256SUMS.txt` 核对文件校验值。Android 更新时如提示签名不匹配，请保留原应用。卸载会有丢失本地数据的风险。Windows 版已停止维护。
+下载后，请用发布页的 `SHA256SUMS.txt` 核对文件校验值。Android 更新时如提示签名不匹配，请保留原应用。卸载会有丢失本地数据的风险。[Windows 11 x64 绿色预览版](https://github.com/firzen/PocketSSH/releases/tag/v0.9.1-windows-preview.1)单独发布，尚未签名，实机验证仍在进行中。
 
 1. 打开**工作区**，点击 **+**，为你管理的服务创建分组。
 2. 添加一条 **Markdown 便签**，写下常用检查步骤。没有服务器或云账号也可以从这一步开始。
@@ -181,6 +181,12 @@ scripts/build-macos.sh
 输出文件为 `build/macos/PocketSSH.app`。
 
 脚本静态链接 Rust 核心，对应用做临时签名并检查应用包的完整性。构建成功后，脚本会退出旧版并打开新包。**退出会断开当前 SSH 会话。** 应用未经 Apple 公证。
+
+### Windows 11 x64（内测）
+
+绿色版请完整解压到可写目录。资料位于 PocketSSH.exe 旁的 Data 文件夹，更新时请保留。详见[使用与备份说明](windows/PocketSSH/Portable.txt)。
+
+使用 .NET 10、Python 3 和 Rust MSVC，运行 `scripts/build-windows.ps1`，再执行 `scripts/test-windows-package.ps1`。见 [Windows 构建和验收记录](docs/development/windows-relaunch-plan.md)。
 
 ### Android
 

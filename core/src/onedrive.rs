@@ -13,6 +13,7 @@ use url::Url;
 pub const CLIENT_ID: &str = "dda220f8-012d-4188-b7bd-4b41a2b22aee";
 const SCOPE: &str = "https://graph.microsoft.com/Files.ReadWrite.AppFolder offline_access";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
+const WINDOWS_REDIRECT: &str = "http://localhost:51239/";
 const MAC_REDIRECT: &str = "msauth.com.example.pocketssh://auth";
 const ANDROID_REDIRECT: &str = "msauth://com.example.pocketssh/lQcMcavC8A36Rnh6zy2uEPcWmCA%3D";
 fn client() -> Result<Client, String> {
@@ -21,6 +22,7 @@ fn client() -> Result<Client, String> {
 fn redirect(platform: &str) -> Result<&'static str, String> {
     match platform {
         "macos" => Ok(MAC_REDIRECT),
+        "windows" => Ok(WINDOWS_REDIRECT),
         "android" => Ok(ANDROID_REDIRECT),
         _ => Err("不支持的登录平台".into()),
     }
@@ -77,7 +79,7 @@ fn validated_callback(platform: &str, callback: &str) -> Result<Url, String> {
     if actual.scheme() != expected.scheme()
         || actual.host_str() != expected.host_str()
         || !path_matches
-        || actual.port().is_some()
+        || actual.port() != expected.port()
         || !actual.username().is_empty()
         || actual.password().is_some()
         || actual
@@ -578,6 +580,23 @@ mod tests {
         )
         .is_err());
         assert_ne!(flow["state"], begin("macos").unwrap()["state"]);
+    }
+    #[test]
+    fn windows_redirect_is_bound_to_loopback() {
+        let flow = begin("windows").unwrap();
+        let url = Url::parse(flow["url"].as_str().unwrap()).unwrap();
+        assert!(url
+            .query_pairs()
+            .any(|(k, v)| k == "redirect_uri" && v == WINDOWS_REDIRECT));
+        assert!(validated_callback("windows", "http://localhost:51239/?code=x").is_ok());
+        for wrong in [
+            "http://localhost:51240/",
+            "http://localhost:51239/other",
+            "http://remote.invalid:51239/",
+            "https://localhost:51239/",
+        ] {
+            assert!(validated_callback("windows", wrong).is_err());
+        }
     }
     #[test]
     fn callback_browser_normalization() {

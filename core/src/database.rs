@@ -23,7 +23,7 @@ struct DatabaseSession {
     control: Control,
     cancel: tokio::sync::Notify,
     running: std::sync::atomic::AtomicBool,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _tunnel: Option<crate::database_tunnel::Tunnel>,
 }
 struct Running<'a>(&'a DatabaseSession);
@@ -563,7 +563,11 @@ async fn cancellable_query(
         tokio::select! {
             result = &mut work => result,
             _ = session.cancel.notified() => {
-                cancel_statement(&session.control).await?;
+                let cancel = cancel_statement(&session.control);
+                #[cfg(windows)]
+                if let Some(tunnel) = &session._tunnel { tunnel.route(cancel).await?; } else { cancel.await?; }
+                #[cfg(not(windows))]
+                cancel.await?;
                 work.await
             }
         }
@@ -588,7 +592,7 @@ async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
     {
         return Err("请输入主机、用户名和数据库名".into());
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let tunnel = if let Some(ssh) = request.get("ssh") {
         let config = serde_json::from_value(ssh.clone()).map_err(|_| "SSH 主机资料无效")?;
         #[cfg(target_os = "android")]
@@ -606,73 +610,74 @@ async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
     } else {
         None
     };
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     if request.get("ssh").is_some() {
         return Err("当前平台暂不支持数据库 SSH 隧道".into());
     }
     attempt.database.store(true, Ordering::Release);
-    let (connection, control) = if field("engine") == "mysql" {
-        let mut opts = MySqlConnectOptions::new()
-            .host(field("host"))
-            .port(port)
-            .username(field("user"))
-            .database(field("database"))
-            .ssl_mode(match field("tls") {
-                "disable" => sqlx::mysql::MySqlSslMode::Disabled,
-                "" | "verify-full" => sqlx::mysql::MySqlSslMode::VerifyIdentity,
+    let connect = async {
+        let pair = if field("engine") == "mysql" {
+            let mut opts = MySqlConnectOptions::new()
+                .host(field("host"))
+                .port(port)
+                .username(field("user"))
+                .database(field("database"))
+                .ssl_mode(match field("tls") {
+                    "disable" => sqlx::mysql::MySqlSslMode::Disabled,
+                    "" | "verify-full" => sqlx::mysql::MySqlSslMode::VerifyIdentity,
+                    _ => return Err("不支持此 TLS 模式".into()),
+                })
+                .disable_statement_logging();
+            if !field("ca").is_empty() {
+                opts = opts.ssl_ca_from_pem(field("ca").as_bytes().to_vec());
+            }
+            // SQLx scrambles even an empty string. Passwordless accounts expect no response.
+            if !field("password").is_empty() {
+                opts = opts.password(field("password"));
+            }
+            #[cfg(unix)]
+            if let Some(t) = &tunnel {
+                opts = opts.socket(t.path().join(format!(".s.PGSQL.{port}")));
+            }
+            tokio::time::timeout(
+                Duration::from_secs(15),
+                mysql::connect(opts, request["writable"] == true),
+            )
+            .await
+            .map_err(|_| "数据库连接超时")??
+        } else {
+            let tls = match field("tls") {
+                "disable" => PgSslMode::Disable,
+                "" | "verify-full" => PgSslMode::VerifyFull,
                 _ => return Err("不支持此 TLS 模式".into()),
-            })
-            .disable_statement_logging();
-        if !field("ca").is_empty() {
-            opts = opts.ssl_ca_from_pem(field("ca").as_bytes().to_vec());
-        }
-        // SQLx scrambles even an empty string. Passwordless accounts expect no response.
-        if !field("password").is_empty() {
-            opts = opts.password(field("password"));
-        }
-        #[cfg(unix)]
-        if let Some(t) = &tunnel {
-            opts = opts.socket(t.path().join(format!(".s.PGSQL.{port}")));
-        }
-        tokio::time::timeout(
-            Duration::from_secs(15),
-            mysql::connect(opts, request["writable"] == true),
-        )
-        .await
-        .map_err(|_| "数据库连接超时")??
-    } else {
-        let tls = match field("tls") {
-            "disable" => PgSslMode::Disable,
-            "" | "verify-full" => PgSslMode::VerifyFull,
-            _ => return Err("不支持此 TLS 模式".into()),
-        };
-        let mut options = PgConnectOptions::new_without_pgpass()
-            .host(field("host"))
-            .port(port)
-            .username(field("user"))
-            .database(field("database"))
-            .password(field("password"))
-            .ssl_mode(tls)
-            .options([
-                ("statement_timeout", "25000"),
-                (
-                    "default_transaction_read_only",
-                    if request["writable"].as_bool() == Some(true) {
-                        "off"
-                    } else {
-                        "on"
-                    },
-                ),
-            ])
-            .disable_statement_logging();
-        if !field("ca").is_empty() {
-            options = options.ssl_root_cert_from_pem(field("ca").as_bytes().to_vec());
-        }
-        #[cfg(unix)]
-        if let Some(t) = &tunnel {
-            options = options.socket(t.path());
-        }
-        let mut connection = tokio::time::timeout(
+            };
+            let mut options = PgConnectOptions::new_without_pgpass()
+                .host(field("host"))
+                .port(port)
+                .username(field("user"))
+                .database(field("database"))
+                .password(field("password"))
+                .ssl_mode(tls)
+                .options([
+                    ("statement_timeout", "25000"),
+                    (
+                        "default_transaction_read_only",
+                        if request["writable"].as_bool() == Some(true) {
+                            "off"
+                        } else {
+                            "on"
+                        },
+                    ),
+                ])
+                .disable_statement_logging();
+            if !field("ca").is_empty() {
+                options = options.ssl_root_cert_from_pem(field("ca").as_bytes().to_vec());
+            }
+            #[cfg(unix)]
+            if let Some(t) = &tunnel {
+                options = options.socket(t.path());
+            }
+            let mut connection = tokio::time::timeout(
         Duration::from_secs(15),
         PgConnection::connect_with(&options),
     )
@@ -685,12 +690,22 @@ async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
             database_error(&error)
         }
     })?;
-        let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut connection)
-            .await
-            .map_err(|e| database_error(&e))?;
-        (Db::Pg(connection), Control::Pg(options, pid))
+            let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut connection)
+                .await
+                .map_err(|e| database_error(&e))?;
+            (Db::Pg(connection), Control::Pg(options, pid))
+        };
+        Ok::<_, String>(pair)
     };
+    #[cfg(windows)]
+    let (connection, control) = if let Some(t) = &tunnel {
+        t.route(connect).await?
+    } else {
+        connect.await?
+    };
+    #[cfg(not(windows))]
+    let (connection, control) = connect.await?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     sessions().lock().unwrap().insert(
         id,
@@ -699,7 +714,7 @@ async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
             control,
             cancel: tokio::sync::Notify::new(),
             running: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             _tunnel: tunnel,
         }),
     );

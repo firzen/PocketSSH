@@ -1,0 +1,31 @@
+name: Windows
+on:
+  push:
+    paths: ['core/**', 'windows/**', 'macos/Sources/PocketSSH/Resources/**', 'localization/**', 'Cargo.*', 'scripts/build-windows.ps1', 'scripts/windows-sqlx.py', 'scripts/test-windows-package.ps1', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['core/**', 'windows/**', 'macos/Sources/PocketSSH/Resources/**', 'localization/**', 'Cargo.*', 'scripts/build-windows.ps1', 'scripts/windows-sqlx.py', 'scripts/test-windows-package.ps1', '.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project windows/DatabaseChecks -c Release
+      - run: dotnet run --project windows/TerminalTests -c Release
+      - run: dotnet run --project windows/VaultTests -c Release
+      - run: python scripts/windows-sqlx.py
+      - run: cargo --config target/windows-sqlx/config.toml test --locked --features database -p pocketssh-core --lib
+      - run: ./scripts/build-windows.ps1
+        shell: pwsh
+      - run: ./scripts/test-windows-package.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketSSH-windows-x64
+          path: build/PocketSSH-windows-x64.zip

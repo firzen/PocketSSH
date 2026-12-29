@@ -291,6 +291,14 @@ fn attempt(
 ) -> Result<Value, String> {
     let cache = &r["workspaceBaseline"]["v4"];
     let cur = current(store, cache)?;
+    // A password rotation can replace only the index just merged with the old
+    // password. A normal explicit rebuild intentionally has no such constraint.
+    if rebuild && r["rotatePassword"] == true {
+        let expected = cache["etag"].as_str().ok_or(CONFLICT)?;
+        if cur.as_ref().map(|c| c.etag.as_str()) != Some(expected) {
+            return Err(CONFLICT.into());
+        }
+    }
     let mut bodies = Map::new();
     let mut previous = Set::new();
     let mut legacy_tag = None;
@@ -992,6 +1000,28 @@ mod tests {
         s.files.borrow_mut().remove(INDEX);
         assert!(dispatch(&s, &a).is_err());
     }
+    #[test]
+    fn password_rotation_preserves_concurrent_changes() {
+        let store = Cloud::default();
+        let initial = run(&store, &request());
+        let mut change = initial.clone();
+        change["op"] = json!("sync_rebuild");
+        change["confirmed"] = json!(true);
+        change["rotatePassword"] = json!(true);
+        change["password"] = request()["password"].clone();
+        let mut peer = initial.clone();
+        peer["notes"][0]["text"] = json!("changed on another device");
+        let merged = run(&store, &peer);
+        let before = store.index_tag().unwrap();
+        assert_eq!(dispatch(&store, &change).unwrap_err(), CONFLICT);
+        assert_eq!(store.index_tag().unwrap(), before);
+        change["notes"] = merged["notes"].clone();
+        change["workspaceBaseline"] = merged["workspaceBaseline"].clone();
+        let rotated = run(&store, &change);
+        assert_eq!(rotated["notes"], merged["notes"]);
+        assert!(dispatch(&store, &peer).is_err());
+    }
+
     #[test]
     fn conflict_and_failed_publication() {
         let s = Cloud::default();

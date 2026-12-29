@@ -460,6 +460,46 @@ impl Engine {
         Ok(())
     }
 }
+#[cfg(any(windows, test))]
+fn windows_name_allowed(name: &str) -> bool {
+    if name.contains([':', '"', '<', '>', '|', '?', '*']) || name.ends_with([' ', '.']) {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "NUL" | "PRN" | "AUX" | "CONIN$" | "CONOUT$"
+    ) {
+        return false;
+    }
+    !matches!(
+        stem.strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT")),
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
+}
+
+#[test]
+fn windows_download_names_reject_devices_and_streams() {
+    for name in [
+        "C:local",
+        "file:stream",
+        "aux.dat",
+        "NUL .txt",
+        "COM1",
+        "lpt².txt",
+        "foo.",
+    ] {
+        assert!(!windows_name_allowed(name));
+    }
+    assert!(windows_name_allowed("项目 1.txt"));
+}
+
 fn safe_name(bytes: &[u8]) -> Result<String, String> {
     let name = std::str::from_utf8(bytes).map_err(|_| "文件名不是 UTF-8")?;
     if name.is_empty()
@@ -470,6 +510,10 @@ fn safe_name(bytes: &[u8]) -> Result<String, String> {
             .chars()
             .any(|c| c.is_control() || c == '/' || c == '\\')
     {
+        return Err("ZMODEM 文件名无效".into());
+    }
+    #[cfg(windows)]
+    if !windows_name_allowed(name) {
         return Err("ZMODEM 文件名无效".into());
     }
     Ok(name.into())

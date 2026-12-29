@@ -53,7 +53,7 @@ Choose a build from [GitHub Releases](https://github.com/firzen/PocketSSH/releas
 | macOS 14 or later | Apple Silicon or Intel ZIP containing `PocketSSH.app`. Ad hoc signed and not notarized. |
 | Android 8.0 or later | ARM64 APK signed with a debug certificate. Updates require the same package name and signing certificate. |
 
-Check your download against the release’s `SHA256SUMS.txt`. On Android, keep the existing installation if an update reports a signature mismatch. Uninstalling can erase local data. Windows development has stopped.
+Check your download against the release’s `SHA256SUMS.txt`. On Android, keep the existing installation if an update reports a signature mismatch. Uninstalling can erase local data. The [Windows 11 x64 portable preview](https://github.com/firzen/PocketSSH/releases/tag/v0.9.1-windows-preview.1) is unsigned and still undergoing Windows validation.
 
 1. Open **Workspace** and use **+** to create a group for a service you manage.
 2. Add a **Markdown Note** with your usual checks. You can start here without a server or cloud account.
@@ -181,6 +181,12 @@ scripts/build-macos.sh
 Output: `build/macos/PocketSSH.app`.
 
 The script statically links the Rust core, signs the app ad hoc, and verifies bundle integrity. After a successful build, it quits the old app and opens the new bundle. **Quitting disconnects active SSH sessions.** The app is not notarized.
+
+### Windows 11 x64 (preview)
+
+Extract the portable ZIP to a writable folder. Keep Data beside PocketSSH.exe when updating. See the [backup and update guide](windows/PocketSSH/Portable.txt).
+
+With .NET 10, Python 3 and Rust MSVC, run `scripts/build-windows.ps1` followed by `scripts/test-windows-package.ps1`. See the [Windows build and validation notes](docs/development/windows-relaunch-plan.md) in Chinese.
 
 ### Android
 

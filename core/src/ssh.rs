@@ -1072,14 +1072,7 @@ pub fn upload_check(id: u64, directory: &str, name: &str) -> Result<Value, Strin
         result
     })
 }
-pub fn upload_file(
-    id: u64,
-    local: &str,
-    directory: &str,
-    overwrite: bool,
-) -> Result<Value, String> {
-    use russh_sftp::protocol::OpenFlags;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+fn begin_transfer(id: u64) -> Result<Arc<Mutex<Transfer>>, String> {
     let state = sessions()
         .lock()
         .unwrap()
@@ -1090,13 +1083,24 @@ pub fn upload_file(
     {
         let mut t = state.lock().unwrap();
         if t.busy {
-            return Err("已有文件正在上传".into());
+            return Err("已有文件正在传输".into());
         }
         *t = Transfer {
             busy: true,
             ..Default::default()
         };
     }
+    Ok(state)
+}
+pub fn upload_file(
+    id: u64,
+    local: &str,
+    directory: &str,
+    overwrite: bool,
+) -> Result<Value, String> {
+    use russh_sftp::protocol::OpenFlags;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let state = begin_transfer(id)?;
     let result = runtime().block_on(async {
         let mut source = tokio::fs::File::open(local)
             .await
@@ -1219,4 +1223,100 @@ mod cwd_tests {
         #[cfg(unix)]
         assert_eq!(parser.callbacks().1.as_deref(), Some("/tmp/new directory"));
     }
+}
+
+pub fn sftp_list(id: u64, directory: &str) -> Result<Value, String> {
+    runtime().block_on(async {
+        let client = sftp(id).await?;
+        let result = async {
+            let path = client.canonicalize(if directory.is_empty() { "." } else { directory })
+                .await.map_err(|e| e.to_string())?.to_string();
+            let listing = client.read_dir(path.clone()).await.map_err(|e| e.to_string())?;
+            let mut entries = vec![];
+            for entry in listing {
+                let name = entry.file_name().to_string();
+                if matches!(name.as_str(), ""|"."|"..") || name.contains(['/', '\0']) { continue; }
+                let meta = entry.metadata();
+                entries.push(json!({"name": name, "directory": meta.is_dir(), "size":meta.size, "link":meta.is_symlink()}));
+            }
+            Ok(json!({"directory":path,"entries":entries}))
+        }.await;
+        let _ = client.close().await;
+        result
+    })
+}
+
+pub fn download_file(id: u64, remote: &str, local: &str, overwrite: bool) -> Result<Value, String> {
+    use tokio::{
+        fs,
+        io::{AsyncReadExt, AsyncWriteExt},
+    };
+    let target = std::path::Path::new(local);
+    if !target.is_absolute() || target.file_name().is_none() {
+        return Err("请选择本机文件".into());
+    }
+    let temporary =
+        target.with_file_name(format!(".pocketssh-{:032x}.part", rand::random::<u128>()));
+    let state = begin_transfer(id)?;
+    let result = runtime().block_on(async {
+        let client = sftp(id).await?;
+        let mut created = false;
+        let result = async {
+            let meta = client.metadata(remote).await.map_err(|e| e.to_string())?;
+            if !meta.is_regular() {
+                return Err("仅支持普通文件".into());
+            }
+            let total = meta.size.ok_or("无法获得文件大小")?;
+            state.lock().unwrap().total = total;
+            let mut source = client.open(remote).await.map_err(|e| e.to_string())?;
+            let mut dest = fs::File::create_new(&temporary)
+                .await
+                .map_err(|e| e.to_string())?;
+            created = true;
+            let mut buffer = vec![0u8; 65536];
+            loop {
+                if state.lock().unwrap().cancelled {
+                    return Err("下载已取消".into());
+                }
+                let count = source.read(&mut buffer).await.map_err(|e| e.to_string())?;
+                if count == 0 {
+                    break;
+                }
+                if state.lock().unwrap().sent + count as u64 > total {
+                    return Err("远端文件大小已变化".into());
+                }
+                dest.write_all(&buffer[..count])
+                    .await
+                    .map_err(|e| e.to_string())?;
+                state.lock().unwrap().sent += count as u64;
+            }
+            dest.sync_all().await.map_err(|e| e.to_string())?;
+            drop(dest);
+            if state.lock().unwrap().sent != total {
+                return Err("下载不完整".into());
+            }
+            if state.lock().unwrap().cancelled {
+                return Err("下载已取消".into());
+            }
+            if overwrite {
+                fs::rename(&temporary, target)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                created = false;
+            } else {
+                fs::hard_link(&temporary, target)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(json!({"downloaded":true}))
+        }
+        .await;
+        if created {
+            let _ = fs::remove_file(&temporary).await;
+        }
+        let _ = client.close().await;
+        result
+    });
+    state.lock().unwrap().busy = false;
+    result
 }

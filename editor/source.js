@@ -28,8 +28,33 @@ export const sourceExtensions = languages=>[
         visit(languages.highlight("markdown",text))
         return DecorationSet.create(doc,spans)
       }
+      // Map the old decorations during bursts. Only the colors wait for idle;
+      // document updates, snapshots and undo remain synchronous.
+      const refresh="refreshSourceColors"
       return [new Plugin({
-        state:{init:(_,state)=>highlight(state.doc),apply:(tr,last)=>tr.docChanged?highlight(tr.doc):last},
+        state:{
+          init:(_,state)=>highlight(state.doc),
+          apply(tr,last){
+            if(tr.getMeta(refresh))return highlight(tr.doc)
+            if(!tr.docChanged)return last
+            if(tr.doc.content.size<=4096)return highlight(tr.doc)
+            return tr.doc.content.size>100002?DecorationSet.empty:last.map(tr.mapping,tr.doc)
+          }
+        },
+        view(){
+          let timer
+          return {
+            update(view,old){
+              if(view.state.doc===old.doc)return
+              clearTimeout(timer)
+              const size=view.state.doc.content.size
+              if(size>4096&&size<=100002)timer=setTimeout(()=>{
+                if(!view.isDestroyed)view.dispatch(view.state.tr.setMeta(refresh,true).setMeta("addToHistory",false))
+              },120)
+            },
+            destroy(){clearTimeout(timer)}
+          }
+        },
         props:{decorations(state){return this.getState(state)}}
       })]
     },

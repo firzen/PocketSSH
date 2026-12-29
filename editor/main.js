@@ -25,7 +25,7 @@ const lowlight={...languages,
 }
 const approved=new Set()
 let source,rich,mode,labels,phrases,text,original,initialDoc,previewText
-let positionTimer,refreshTable,search,tools
+let positionTimer,refreshTable,search,tools,attachmentRoot
 const active=()=>mode==="live"?rich:source
 const label=id=>labels[id]||id
 function snapshot(){
@@ -46,7 +46,19 @@ const Picture=Image.extend({
         const img=document.createElement("img")
         img.className="note-image";img.alt=alt||"";img.title=title||""
         img.referrerPolicy="no-referrer"
-        img.src=local&&window.PocketAndroid?"/images/"+src.slice(13):src
+        if(local&&window.pocketPrewarm){
+          img.decoding="async"
+          img.loading="lazy"
+        }
+        img.onerror=()=>{
+          if(!labels.retryImage||img.parentNode!==dom)return
+          const retry=document.createElement("button")
+          retry.type="button";retry.className="remote-image"
+          retry.textContent=labels.retryImage
+          retry.onclick=e=>{e.preventDefault();show()}
+          dom.replaceChildren(retry)
+        }
+        img.src=local&&attachmentRoot?attachmentRoot+src.slice("attachment://".length):src
         dom.replaceChildren(img)
       }
       if(local||approved.has(src))show()
@@ -121,12 +133,38 @@ function render(){
   }
   initialDoc=rich.state.doc
   original=previewText=text
-  article.scrollTop=y
+  if(y)article.scrollTop=y
+}
+// Tiptap's Document joins top-level blocks with two newlines. Cache only
+// immutable blocks, keeping the previous sibling context for blank paragraphs.
+const blocks=new WeakMap()
+function markdown(editor){
+  const doc=editor.state.doc
+  if(doc.childCount<32)return editor.getMarkdown()
+  const parent={type:"doc",content:[]},parts=[]
+  let previous
+  for(let i=0;i<doc.childCount;i++){
+    const block=doc.child(i)
+    if(block.marks.length)return editor.getMarkdown()
+    let entry=blocks.get(block)
+    if(!entry||entry.previous!==previous){
+      const json=block.toJSON()
+      parent.content.push(json)
+      const value=editor.markdown.renderNodes(json,parent,"",i)
+      // Only sibling context used by the installed block serializers.
+      entry={json,value,previous}
+      blocks.set(block,entry)
+    }else parent.content.push(entry.json)
+    parts.push(entry.value)
+    previous=block.type.name==="paragraph"&&!block.childCount
+  }
+  const result=parts.join("\n\n")
+  return result.replace(/&nbsp;|\u00a0/g,"").trim()?result:""
 }
 function changed({editor}){
   if(editor!==active())return
   const next=editor===source?editor.state.doc.textContent:
-    editor.state.doc.eq(initialDoc)?original:editor.getMarkdown()
+    editor.state.doc.eq(initialDoc)?original:markdown(editor)
   if(editor===rich)previewText=next
   if(next===text)return
   text=next;send("edit",text)
@@ -233,12 +271,14 @@ document.addEventListener("paste",e=>{
     ed.commands.insertContent(value,{contentType:"markdown"})
   }
 },true)
-window.notes={
-  start(o){
-    labels=o.labels;text=o.text
+// A Windows standby page owns fresh, empty editors. No document, locale,
+// attachment route, history or focus is transferred from a previous note.
+function prepare(initialSource=""){
+    if(rich)return
+    labels??={}
     const editorProps={handleKeyDown:keys,attributes:{spellcheck:"false","aria-label":"Markdown"}}
     source=new Editor({element:pane,injectCSS:false,extensions:sourceExtensions(languages),editorProps,
-      content:sourceDoc(text),onUpdate:changed,onSelectionUpdate:remember})
+      content:sourceDoc(initialSource),onUpdate:changed,onSelectionUpdate:remember})
     rich=new Editor({element:article,injectCSS:false,editorProps,
       extensions:[StarterKit.configure({codeBlock:false,underline:false,trailingNode:false,
         link:{openOnClick:false,autolink:false,linkOnPaste:false}}),
@@ -251,6 +291,14 @@ window.notes={
       const br=/^<br\s*\/?>/i.exec(src)
       if(br)return {type:"br",raw:br[0]}
     }}})
+}
+window.notes={
+  prepare,
+  start(o){
+    labels=o.labels;text=o.text
+    if(o.attachmentRoot)document.body.style.fontFamily='"Segoe UI Variable Text","Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif'
+    attachmentRoot=o.attachmentRoot||(window.PocketAndroid?"/images/":null)
+    prepare(o.mode==="source"?text:"")
     tools=toolbar(active,label,command,send)
     for(const ed of [source,rich])ed.on("transaction",tools.refresh)
     search=findPanel(active,label)
@@ -273,5 +321,26 @@ window.notes={
     return tools.back()
   },
   configure,command,focus:()=>active().view.focus(),snapshot
+}
+if(window.pocketPrewarm){
+  document.body.inert=true
+  prepare()
+  // Explicitly remove each handler; WebView2 need not implement DOM listener options.
+  function activate(event){
+    chrome.webview.removeEventListener("message",activate)
+    document.body.inert=false
+    if(event.data)notes.focus()
+  }
+  function initialize(event){
+    chrome.webview.removeEventListener("message",initialize)
+    try {
+      notes.start(event.data)
+      chrome.webview.addEventListener("message",activate)
+      send("started",true)
+    }catch{
+      send("failed",true)
+    }
+  }
+  chrome.webview.addEventListener("message",initialize)
 }
 send("ready",true)
