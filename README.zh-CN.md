@@ -6,6 +6,7 @@
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 <p align="center"><strong>一个加密工作区，集中管理 SSH 终端、PostgreSQL 连接、Markdown 便签和 TOTP 动态验证码。</strong></p>
 <p align="center">
+  <a href="https://firzen.github.io/PocketSSH/zh-CN/">项目主页</a> ·
   <a href="https://github.com/firzen/PocketSSH/releases/latest">下载 macOS 和 Android 版</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#加密同步">加密同步</a> ·
