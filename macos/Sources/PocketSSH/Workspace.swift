@@ -519,7 +519,7 @@ struct Workspace: View {
         autoSync.schedule(after:5)
     }
     private func postgresRequest(_ profile:PostgresProfile, writable:Bool) throws -> [String:Any] {
-        var request:[String:Any] = ["op":"pg_open","host":profile.host,"port":profile.port,
+        var request:[String:Any] = ["op":"pg_open","engine":profile.engine ?? "postgres","host":profile.host,"port":profile.port,
             "user":profile.user,"database":profile.database,"password":profile.password ?? "",
             "tls":profile.tls.rawValue,"ca":profile.ca ?? "","writable":writable]
         if let sshID = profile.sshHostID {
@@ -929,6 +929,7 @@ private extension Workspace {
     @ViewBuilder func newItems(_ group:String,shortcuts:Bool = false) -> some View {
         Button { showNew=false; authenticatorEditor=AuthenticatorProfile(group:group) } label: { Label(L("验证器"),systemImage:"number.circle") }.disabled(!authenticatorsReady)
         Button { showNew=false; connecting = Host(name:"",address:"",user:"",port:22,group:group) } label: { HStack { Label(L("SSH 连接"),systemImage:"server.rack"); if shortcuts { Spacer(); Text("1").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("1"),modifiers:[]) : nil)
+        Button { showNew=false; postgresEditor = PostgresProfile(name:"",group:group == "未分组" ? "" : group,host:"",port:3306,user:"",database:"",engine:"mysql") } label: { Label("MySQL",systemImage:"cylinder") }
         Button { showNew=false; postgresEditor = PostgresProfile(name:"",group:group == "未分组" ? "" : group,host:"",user:"",database:"") } label: { HStack { Label("PostgreSQL",systemImage:"cylinder"); if shortcuts { Spacer(); Text("2").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("2"),modifiers:[]) : nil)
         Button { showNew=false; notePrompt = NotePrompt(group:group) } label: { HStack { Label(L("Markdown 便签"),systemImage:"note.text"); if shortcuts { Spacer(); Text("3").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("3"),modifiers:[]) : nil).disabled(!book.ready)
     }
@@ -988,7 +989,7 @@ private extension Workspace {
                     .foregroundStyle(book.error.isEmpty ? Chrome.mint : Color.orange)
             } else {
                 Spacer()
-                Text(currentDatabase == nil ? "SSH · UTF-8" : "PostgreSQL")
+                Text(currentDatabase?.profile.engineName ?? "SSH · UTF-8")
                 Divider().frame(height:12)
                 Text(L("{0} 个会话",model.tabs.count + model.postgresTabs.count))
             }

@@ -416,12 +416,13 @@ class MainActivity : Activity() {
     }
     private fun newConnection(group:String="") {
         val initial=group.takeUnless { it=="未分组" }.orEmpty()
-        AlertDialog.Builder(this).setTitle(L("新建项目")).setItems(arrayOf("SSH","PostgreSQL",L("Markdown 便签"),L("验证器"),L("新建分组"))) { _, index ->
+        AlertDialog.Builder(this).setTitle(L("新建项目")).setItems(arrayOf("SSH","PostgreSQL","MySQL",L("Markdown 便签"),L("验证器"),L("新建分组"))) { _, index ->
             when(index) {
                 0 -> connectDialog(null,null,initialGroup=initial)
                 1 -> postgres.edit(null,initial)
-                2 -> noteDetails(initial)
-                3 -> authenticators.edit(null,initial)
+                2 -> postgres.edit(null,initial,true)
+                3 -> noteDetails(initial)
+                4 -> authenticators.edit(null,initial)
                 else -> folderDialog()
             }
         }.show()
@@ -543,7 +544,7 @@ class MainActivity : Activity() {
                     val detail=when(index) {
                         -3 -> "TOTP · "+host.optString("account")
                         -2 -> "Markdown · "+java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(((host.optDouble("modified",0.0)+978307200)*1000).toLong()))
-                        -1 -> "PostgreSQL · "+host.optString("database")+" · "+host.optString("host")
+                        -1 -> host.engineName()+" · "+host.optString("database")+" · "+host.optString("host")
                         else -> host.optString("user")+"@"+host.optString("address")+":"+host.optInt("port",22)
                     }
                     if (!directory) {

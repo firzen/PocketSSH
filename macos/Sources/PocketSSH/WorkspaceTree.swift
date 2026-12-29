@@ -28,7 +28,7 @@ enum WorkspaceItem:Identifiable {
     fileprivate var fields:[String] {
         switch self {
         case .ssh(let h): [h.address,h.user,String(h.port),"SSH"]
-        case .postgres(let p): [p.host,p.user,p.database,String(p.port),"PostgreSQL"]
+        case .postgres(let p): [p.host,p.user,p.database,String(p.port),p.engineName]
         case .note: ["Markdown","便签"]
         case .authenticator(let a): [a.issuer,a.account,"TOTP","验证器"]
         }

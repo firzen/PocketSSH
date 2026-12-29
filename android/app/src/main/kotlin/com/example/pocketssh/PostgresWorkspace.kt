@@ -204,7 +204,8 @@ internal class PostgresWorkspace(
         prompt.getButton(-1).setOnClickListener { connect(password.text.toString(), prompt) }
     }
 
-    fun edit(existing: JSONObject?, initialGroup:String = "") {
+    fun edit(existing: JSONObject?, initialGroup:String = "", mysql:Boolean = existing?.optString("engine") == "mysql") {
+        val defaultPort = if (mysql) 3306 else 5432
         val dialog = android.app.Dialog(activity, theme())
         dialog.setCanceledOnTouchOutside(false)
         val body = form().apply {
@@ -240,7 +241,7 @@ internal class PostgresWorkspace(
         val writable = check(auth, L("以读写模式连接"), false)
         val advanced = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val expandAdvanced = activity.syncDisclosure(body, L("高级设置"), advanced)
-        val port = activity.syncField(advanced, L("端口"), existing?.optInt("port", 5432)?.toString() ?: "5432")
+        val port = activity.syncField(advanced, L("端口"), existing?.optInt("port", defaultPort)?.toString() ?: defaultPort.toString())
         port.inputType = InputType.TYPE_CLASS_NUMBER
         val tls = check(advanced, L("验证证书和主机名"), existing?.optString("tls") != "disable")
         val ca = activity.syncField(advanced, "CA PEM", existing?.takeUnless { it.isNull("ca") }?.optString("ca").orEmpty())
@@ -265,7 +266,7 @@ internal class PostgresWorkspace(
             advanced.addView(this)
         }
         expandAdvanced(!tls.isChecked || missingTunnel || savedTunnel.isNotBlank() ||
-            ca.text.isNotBlank() || port.text.toString() != "5432")
+            ca.text.isNotBlank() || port.text.toString() != defaultPort.toString())
         val status = activity.syncProgress().apply {
             maxLines = 3
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -299,6 +300,7 @@ internal class PostgresWorkspace(
                 .put("port", number).put("user", user.text.toString().trim()).put("database", db.text.toString().trim())
                 .put("password", password.text.toString()).put("tls", if (tls.isChecked) "verify-full" else "disable")
                 .apply {
+                    if (mysql) put("engine", "mysql")
                     if (tls.isChecked && ca.text.isNotBlank()) put("ca", ca.text.toString())
                     choices[tunnel.selectedItemPosition].takeIf(String::isNotBlank)?.let { put("sshHostID", it) }
                 }
@@ -370,7 +372,7 @@ internal class PostgresWorkspace(
         }
         dialog.setOnDismissListener { password.text.clear() }
         body.requestFocus()
-        activity.showFormPage(dialog, "PostgreSQL", scroll(body), footer) {
+        activity.showFormPage(dialog, if (mysql) "MySQL" else "PostgreSQL", scroll(body), footer) {
             if (!busy) dialog.dismiss()
         }
     }
@@ -907,6 +909,7 @@ internal class PostgresWorkspace(
         fun objectMetadata(indexes: Boolean) {
             val objectName = selected ?: return
             fun literal(value: String): String {
+                if (profile.optString("engine") == "mysql") return "X'" + value.toByteArray().joinToString("") { "%02x".format(it) } + "'"
                 val slash = 92.toChar().toString()
                 return "E'" + value.replace(slash, slash + slash).replace("'", "''") + "'"
             }
@@ -914,7 +917,9 @@ internal class PostgresWorkspace(
             val table = literal(objectName.getString("table"))
             resultMode = if (indexes) "索引" else "结构"
             context.text = "${objectName.optString("schema")}.${objectName.optString("table")}"
-            val sql = if (indexes) {
+            val sql = if (indexes && profile.optString("engine") == "mysql") {
+                "SELECT INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, NON_UNIQUE, INDEX_TYPE FROM information_schema.statistics WHERE table_schema = $schema AND table_name = $table ORDER BY INDEX_NAME, SEQ_IN_INDEX"
+            } else if (indexes) {
                 "SELECT indexname, indexdef FROM pg_catalog.pg_indexes WHERE schemaname = $schema AND tablename = $table ORDER BY indexname"
             } else {
                 "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $schema AND table_name = $table ORDER BY ordinal_position"
@@ -933,7 +938,7 @@ internal class PostgresWorkspace(
         fun copyResults() {
             if (columns.length() > 0) {
                 val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                val clip = android.content.ClipData.newPlainText("PostgreSQL", delimited("\t") { it })
+                val clip = android.content.ClipData.newPlainText(profile.engineName(), delimited("\t") { it })
                 if (android.os.Build.VERSION.SDK_INT >= 24) clip.description.extras = android.os.PersistableBundle().apply {
                     putBoolean("android.content.extra.IS_SENSITIVE", true)
                 }

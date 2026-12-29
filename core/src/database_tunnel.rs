@@ -283,11 +283,23 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated local PostgreSQL instance with TLS"]
     fn postgres_verifies_remote_tls_hostname_through_ssh() {
-        let port: u16 = std::env::var("POCKETSSH_TEST_PG_PORT")
+        verify_database_tls("PG");
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local MySQL instance with TLS"]
+    fn mysql_verifies_remote_tls_hostname_through_ssh() {
+        verify_database_tls("MYSQL");
+    }
+
+    fn verify_database_tls(engine: &str) {
+        let port: u16 = std::env::var(format!("POCKETSSH_TEST_{engine}_PORT"))
             .unwrap()
             .parse()
             .unwrap();
-        let ca = std::fs::read_to_string(std::env::var("POCKETSSH_TEST_PG_CA").unwrap()).unwrap();
+        let ca =
+            std::fs::read_to_string(std::env::var(format!("POCKETSSH_TEST_{engine}_CA")).unwrap())
+                .unwrap();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -313,15 +325,27 @@ mod tests {
             "host":"localhost","port":port,"user":"p0","database":"postgres","tls":"verify-full","ca":ca,
             "ssh":{"address":"127.0.0.1","port":ssh_port,"user":"test","password":password.as_str(),"trusted":fingerprint}
         });
+        let mysql = engine == "MYSQL";
+        if mysql {
+            request["engine"] = serde_json::json!("mysql");
+            request["database"] = serde_json::json!("smoke");
+            request["user"] = serde_json::json!("checkuser");
+            request["password"] =
+                serde_json::json!(std::env::var("POCKETSSH_TEST_MYSQL_PASSWORD").unwrap());
+        }
         let session = crate::database::dispatch("pg_open", &request).unwrap();
         let result = crate::database::dispatch(
             "pg_query",
             &serde_json::json!({
-                "id":session["id"],"sql":"SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+                "id":session["id"],"sql":if mysql { "SHOW SESSION STATUS LIKE 'Ssl_cipher'" } else { "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()" }
             }),
         )
         .unwrap();
-        assert_eq!(result["rows"], serde_json::json!([["t"]]));
+        if mysql {
+            assert!(!result["rows"][0][1].as_str().unwrap().is_empty());
+        } else {
+            assert_eq!(result["rows"], serde_json::json!([["t"]]));
+        }
         crate::database::dispatch("pg_close", &session).unwrap();
         request["host"] = serde_json::json!("127.0.0.1");
         assert!(crate::database::dispatch("pg_open", &request).is_err());

@@ -504,6 +504,19 @@ mod tests {
         v
     }
     #[test]
+    fn mysql_profile_sync_keeps_engine_on_custom_port() {
+        let store = Cloud::default();
+        let mut first = request();
+        first["postgres"] = json!([{"id":uuid("mysql"),"engine":"mysql","name":"orders","group":"dev","host":"example.invalid","user":"demo","database":"orders","port":5432,"tls":"verify-full"}]);
+        let snapshot = Snapshot::from_request(&first).unwrap();
+        assert_eq!(snapshot.types["mysql"], 1);
+        run(&store, &first);
+        let mut peer = request();
+        peer["password"] = first["password"].clone();
+        assert_eq!(run(&store, &peer)["postgres"], first["postgres"]);
+    }
+
+    #[test]
     fn authenticators_sync_conflicts_deletions_and_encrypted_storage() {
         let store = Cloud::default();
         let mut first = request();

@@ -36,7 +36,7 @@ struct SidebarProjectRow<Status:View>:View {
     private var detail:String {
         switch item {
         case .ssh(let host): return "\(host.user)@\(host.address):\(host.port)"
-        case .postgres(let p): return "PostgreSQL · \(p.database) · \(p.host):\(p.port)"
+        case .postgres(let p): return "\(p.engineName) · \(p.database) · \(p.host):\(p.port)"
         case .authenticator(let a): return "TOTP · " + a.account
         case .note(let n): return "Markdown · " + n.modified.formatted(date:.abbreviated,time:.shortened)
         }

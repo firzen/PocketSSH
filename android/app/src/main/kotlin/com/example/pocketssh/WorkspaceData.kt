@@ -39,11 +39,12 @@ internal val naturalOrder = Comparator<String> { left,right ->
     ((a.length-i)-(b.length-j)).takeIf { it!=0 } ?: left.compareTo(right)
 }
 internal val folderOrder = compareBy<String> { it=="未分组" }.then(naturalOrder)
+internal fun JSONObject.engineName() = if (optString("engine") == "mysql") "MySQL" else "PostgreSQL"
 internal data class Project(val index:Int,val record:JSONObject) {
     val title:String = record.optString(if(index == -2) "title" else "name")
     val folder = record.folder()
     fun matches(q:String) = q.isBlank() || folder.contains(q,true) ||
-        (if(index == -2) "Markdown" else if(index == -3) "TOTP 验证器" else if(index == -1) "PostgreSQL" else "SSH").contains(q,true) ||
+        (if(index == -2) "Markdown" else if(index == -3) "TOTP 验证器" else if(index == -1) record.engineName() else "SSH").contains(q,true) ||
         listOf("title","name","text","address","host","database","user","issuer","account").any { record.optString(it).contains(q,true) }
 }
 internal val projectOrder = compareByDescending<Project> { it.record.optDouble("modified",Double.NEGATIVE_INFINITY) }

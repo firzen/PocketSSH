@@ -18,6 +18,8 @@ struct PostgresProfile: Codable, Identifiable, Equatable {
     var ca: String?
     var sshHostID: UUID?
     var modified: Date?
+    var engine: String?
+    var engineName: String { engine == "mysql" ? "MySQL" : "PostgreSQL" }
 
     static let vaultAccount = "postgres-profiles.v1"
 

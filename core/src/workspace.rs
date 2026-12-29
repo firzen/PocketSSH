@@ -178,6 +178,10 @@ fn types<'a>(items: impl Iterator<Item = &'a Item>) -> Map<String, u32> {
         .map(|s| (s.to_owned(), 1))
         .into();
     for item in items {
+        // Older clients must not silently open MySQL profiles as PostgreSQL.
+        if item.kind == "postgres" && item.data["engine"] == "mysql" {
+            supported.insert("mysql".into(), 1);
+        }
         if item.kind == "authenticator" {
             supported.insert("authenticator".into(), 1);
         }
@@ -277,9 +281,11 @@ impl Item {
                 .validate()?,
             "authenticator" => crate::authenticator::validate(&v)?,
             "postgres" => {
-                if ["host", "user", "database"]
-                    .iter()
-                    .any(|k| v[*k].as_str().is_none_or(|x| x.trim().is_empty()))
+                if (!v["engine"].is_null()
+                    && !matches!(v["engine"].as_str(), Some("mysql" | "postgres")))
+                    || ["host", "user", "database"]
+                        .iter()
+                        .any(|k| v[*k].as_str().is_none_or(|x| x.trim().is_empty()))
                     || !matches!(v["tls"].as_str(), Some("verify-full" | "disable"))
                     || !matches!(v["port"].as_u64(), Some(1..=65535))
                     || (!v["sshHostID"].is_null()

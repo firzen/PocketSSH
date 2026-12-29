@@ -4,7 +4,7 @@
 
 <h1 align="center">PocketSSH</h1>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
-<p align="center"><strong>SSH terminals, PostgreSQL, Markdown notes and TOTP codes in one encrypted workspace.</strong></p>
+<p align="center"><strong>SSH terminals, PostgreSQL, MySQL, Markdown notes and TOTP codes in one encrypted workspace.</strong></p>
 <p align="center">
   <a href="https://pocketssh.github.io/">Official website</a> ·
   <a href="https://github.com/firzen/PocketSSH/releases/latest">Download for macOS and Android</a> ·
@@ -58,7 +58,7 @@ Check your download against the release’s `SHA256SUMS.txt`. On Android, keep t
 1. Open **Workspace** and use **+** to create a group for a service you manage.
 2. Add a **Markdown Note** with your usual checks. You can start here without a server or cloud account.
 3. Add an **SSH host**. Verify its fingerprint against a trusted source on first connection.
-4. If your database is private, add a **PostgreSQL** connection and select the saved host under **SSH tunnel**.
+4. If your database is private, add a **PostgreSQL** or **MySQL** connection and select the saved host under **SSH tunnel**.
 5. Before adding an **Authenticator**, keep a separate way to sign in. If you sync, upgrade every device first. Older clients reject workspaces containing authenticator entries.
 
 ### Finding and switching items
@@ -95,7 +95,9 @@ ZMODEM downloads add a numeric suffix to preserve existing files. Remote upload 
 
 </details>
 
-### PostgreSQL
+### PostgreSQL and MySQL
+
+Update all devices before syncing a MySQL connection. Older versions cannot read workspaces containing MySQL connections.
 
 Connect directly or route the connection through a saved SSH host. Configure TLS and the server certificate in the connection settings. Reassign dependent tunnels before deleting an SSH host.
 

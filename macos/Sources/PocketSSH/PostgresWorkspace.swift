@@ -197,7 +197,7 @@ import SwiftUI
                 let status = explanations[code].map { $0 + " · " + detail } ?? detail
                 if objectsOnly { objectMessage = status }
                 else if revision == browseRevision { message = status }
-                if !detail.hasPrefix("PostgreSQL SQLSTATE ") || code.hasPrefix("08") {
+                if !detail.hasPrefix(profile.engineName + " SQLSTATE ") || code.hasPrefix("08") {
                     if request["op"] as? String != "pg_preview" || code.hasPrefix("08") { closed = true }
                 }
             }
@@ -269,11 +269,12 @@ import SwiftUI
 
     private func loadObject(schema: String, table: String, structure: Bool, indexes: Bool) {
         func literal(_ value:String) -> String {
-            "E'" + value.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"'",with:"''") + "'"
+            if profile.engine == "mysql" { return "X'" + value.utf8.map { String(format:"%02x",$0) }.joined() + "'" }
+            return "E'" + value.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"'",with:"''") + "'"
         }
         if indexes {
             viewingSQL = false
-            run("SELECT indexname, indexdef FROM pg_catalog.pg_indexes WHERE schemaname = \(literal(schema)) AND tablename = \(literal(table)) ORDER BY indexname")
+            run(profile.engine == "mysql" ? "SELECT INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, NON_UNIQUE, INDEX_TYPE FROM information_schema.statistics WHERE table_schema = \(literal(schema)) AND table_name = \(literal(table)) ORDER BY INDEX_NAME, SEQ_IN_INDEX" : "SELECT indexname, indexdef FROM pg_catalog.pg_indexes WHERE schemaname = \(literal(schema)) AND tablename = \(literal(table)) ORDER BY indexname")
         } else if structure {
             viewingSQL = false
             run("SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = \(literal(schema)) AND table_name = \(literal(table)) ORDER BY ordinal_position")
@@ -320,7 +321,7 @@ import SwiftUI
 
     func export() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = showingPreview ? "postgres-preview.csv" : "postgres-result.csv"
+        panel.nameFieldStringValue = (profile.engine ?? "postgres") + (showingPreview ? "-preview.csv" : "-result.csv")
         if showingPreview { panel.message = L("仅导出当前页。长文本可能已截断，二进制字段显示字节数。") }
         else if resultLimited || resultMixed { panel.message = L("仅导出已显示的结果。") }
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -1207,7 +1208,7 @@ struct PostgresProfileEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SheetHeading(title: "PostgreSQL", subtitle: L(isNew ? "新建连接" : "编辑连接"), symbol: "cylinder")
+            SheetHeading(title: profile.engineName, subtitle: L(isNew ? "新建连接" : "编辑连接"), symbol: "cylinder")
             settings.disabled(working)
             Divider()
             security.disabled(working)
@@ -1508,7 +1509,7 @@ struct PostgresTab:View {
     let close:()->Void
     var body:some View {
         WorkspaceTab(title:session.profile.name,
-                     detail:"PostgreSQL · \(session.profile.user)@\(session.profile.host):\(session.profile.port)",
+                     detail:"\(session.profile.engineName) · \(session.profile.user)@\(session.profile.host):\(session.profile.port)",
                      selected:selected,select:select,close:close) {
             if session.closed {
                 Image(systemName:"circle").font(.system(size:8)).foregroundStyle(Chrome.secondary)

@@ -7,11 +7,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+mod mysql;
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
+enum Db {
+    Pg(PgConnection),
+    My(MySqlConnection),
+}
+enum Control {
+    Pg(PgConnectOptions, i32),
+    My(MySqlConnectOptions, u64),
+}
 type Session = Arc<DatabaseSession>;
 struct DatabaseSession {
-    connection: tokio::sync::Mutex<PgConnection>,
-    options: PgConnectOptions,
-    pid: i32,
+    connection: tokio::sync::Mutex<Db>,
+    control: Control,
     cancel: tokio::sync::Notify,
     running: std::sync::atomic::AtomicBool,
     #[cfg(unix)]
@@ -286,27 +295,21 @@ pub fn dispatch(op: &str, request: &Value) -> Result<Value, String> {
                 .try_lock()
                 .map_err(|_| "此会话正在执行查询")?;
             let running = Running(&session);
-            let result = if op == "pg_preview" {
-                runtime().block_on(cancellable_query(
-                    &session,
-                    preview(&mut connection, request),
-                ))
-            } else {
-                runtime().block_on(cancellable_query(
-                    &session,
-                    query(
-                        &mut connection,
-                        sql,
-                        if op == "pg_objects" { 10_000 } else { 500 },
-                    ),
-                ))
-            };
+            let result = runtime().block_on(cancellable_query(&session, async {
+                match &mut *connection {
+                    Db::My(c) => mysql::run(c, op, request, sql).await,
+                    Db::Pg(c) if op == "pg_preview" => preview(c, request).await,
+                    Db::Pg(c) => query(c, sql, if op == "pg_objects" { 10000 } else { 500 }).await,
+                }
+            }));
             drop(running);
             match result {
                 Ok(result) => Ok(result),
                 Err(error)
-                    if error.starts_with("PostgreSQL SQLSTATE ")
-                        && !error.starts_with("PostgreSQL SQLSTATE 08") =>
+                    if error.starts_with("MySQL SQLSTATE ")
+                        && !error.starts_with("MySQL SQLSTATE 08")
+                        || error.starts_with("PostgreSQL SQLSTATE ")
+                            && !error.starts_with("PostgreSQL SQLSTATE 08") =>
                 {
                     Err(error)
                 }
@@ -517,6 +520,34 @@ async fn preview(connection: &mut PgConnection, request: &Value) -> Result<Value
     Ok(result)
 }
 
+async fn cancel_statement(control_config: &Control) -> Result<(), String> {
+    match control_config {
+        Control::My(options, id) => {
+            let mut control = MySqlConnection::connect_with(options)
+                .await
+                .map_err(|_| "取消失败，连接已关闭")?;
+            sqlx::query(&format!("KILL QUERY {id}"))
+                .execute(&mut control)
+                .await
+                .map_err(|_| "取消失败，连接已关闭")?;
+        }
+        Control::Pg(options, pid) => {
+            let mut control = PgConnection::connect_with(options)
+                .await
+                .map_err(|e| database_error(&e))?;
+            let signaled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+                .bind(*pid)
+                .fetch_one(&mut control)
+                .await
+                .map_err(|e| database_error(&e))?;
+            if !signaled {
+                return Err("服务器拒绝取消请求，连接已关闭".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn cancellable_query(
     session: &DatabaseSession,
     work: impl std::future::Future<Output = Result<Value, String>>,
@@ -532,18 +563,20 @@ async fn cancellable_query(
         tokio::select! {
             result = &mut work => result,
             _ = session.cancel.notified() => {
-                let mut control = PgConnection::connect_with(&session.options).await.map_err(|e| database_error(&e))?;
-                let signaled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
-                    .bind(session.pid).fetch_one(&mut control).await.map_err(|e| database_error(&e))?;
-                if !signaled { return Err("服务器拒绝取消请求，连接已关闭".into()); }
+                cancel_statement(&session.control).await?;
                 work.await
             }
         }
-    }).await.map_err(|_| "查询超时，连接已关闭".to_string())?
+    })
+    .await
+    .map_err(|_| "查询超时，连接已关闭".to_string())?
 }
 
 async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
     let field = |key: &str| request[key].as_str().unwrap_or("");
+    if !matches!(field("engine"), "" | "postgres" | "mysql") {
+        return Err("数据库连接资料无效".into());
+    }
     let port = request["port"]
         .as_u64()
         .and_then(|n| u16::try_from(n).ok())
@@ -554,33 +587,6 @@ async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
         .any(|&key| field(key).trim().is_empty())
     {
         return Err("请输入主机、用户名和数据库名".into());
-    }
-    let tls = match field("tls") {
-        "disable" => PgSslMode::Disable,
-        "" | "verify-full" => PgSslMode::VerifyFull,
-        _ => return Err("不支持此 TLS 模式".into()),
-    };
-    let mut options = PgConnectOptions::new_without_pgpass()
-        .host(field("host"))
-        .port(port)
-        .username(field("user"))
-        .database(field("database"))
-        .password(field("password"))
-        .ssl_mode(tls)
-        .options([
-            ("statement_timeout", "25000"),
-            (
-                "default_transaction_read_only",
-                if request["writable"].as_bool() == Some(true) {
-                    "off"
-                } else {
-                    "on"
-                },
-            ),
-        ])
-        .disable_statement_logging();
-    if !field("ca").is_empty() {
-        options = options.ssl_root_cert_from_pem(field("ca").as_bytes().to_vec());
     }
     #[cfg(unix)]
     let tunnel = if let Some(ssh) = request.get("ssh") {
@@ -595,7 +601,7 @@ async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
         )
         .await
         .map_err(|_| "SSH 隧道连接超时")??;
-        options = options.socket(tunnel.path());
+
         Some(tunnel)
     } else {
         None
@@ -605,7 +611,68 @@ async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
         return Err("当前平台暂不支持数据库 SSH 隧道".into());
     }
     attempt.database.store(true, Ordering::Release);
-    let mut connection = tokio::time::timeout(
+    let (connection, control) = if field("engine") == "mysql" {
+        let mut opts = MySqlConnectOptions::new()
+            .host(field("host"))
+            .port(port)
+            .username(field("user"))
+            .database(field("database"))
+            .ssl_mode(match field("tls") {
+                "disable" => sqlx::mysql::MySqlSslMode::Disabled,
+                "" | "verify-full" => sqlx::mysql::MySqlSslMode::VerifyIdentity,
+                _ => return Err("不支持此 TLS 模式".into()),
+            })
+            .disable_statement_logging();
+        if !field("ca").is_empty() {
+            opts = opts.ssl_ca_from_pem(field("ca").as_bytes().to_vec());
+        }
+        // SQLx scrambles even an empty string. Passwordless accounts expect no response.
+        if !field("password").is_empty() {
+            opts = opts.password(field("password"));
+        }
+        #[cfg(unix)]
+        if let Some(t) = &tunnel {
+            opts = opts.socket(t.path().join(format!(".s.PGSQL.{port}")));
+        }
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            mysql::connect(opts, request["writable"] == true),
+        )
+        .await
+        .map_err(|_| "数据库连接超时")??
+    } else {
+        let tls = match field("tls") {
+            "disable" => PgSslMode::Disable,
+            "" | "verify-full" => PgSslMode::VerifyFull,
+            _ => return Err("不支持此 TLS 模式".into()),
+        };
+        let mut options = PgConnectOptions::new_without_pgpass()
+            .host(field("host"))
+            .port(port)
+            .username(field("user"))
+            .database(field("database"))
+            .password(field("password"))
+            .ssl_mode(tls)
+            .options([
+                ("statement_timeout", "25000"),
+                (
+                    "default_transaction_read_only",
+                    if request["writable"].as_bool() == Some(true) {
+                        "off"
+                    } else {
+                        "on"
+                    },
+                ),
+            ])
+            .disable_statement_logging();
+        if !field("ca").is_empty() {
+            options = options.ssl_root_cert_from_pem(field("ca").as_bytes().to_vec());
+        }
+        #[cfg(unix)]
+        if let Some(t) = &tunnel {
+            options = options.socket(t.path());
+        }
+        let mut connection = tokio::time::timeout(
         Duration::from_secs(15),
         PgConnection::connect_with(&options),
     )
@@ -618,17 +685,18 @@ async fn open(request: &Value, attempt: &Opening) -> Result<Value, String> {
             database_error(&error)
         }
     })?;
-    let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut connection)
-        .await
-        .map_err(|e| database_error(&e))?;
+        let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut connection)
+            .await
+            .map_err(|e| database_error(&e))?;
+        (Db::Pg(connection), Control::Pg(options, pid))
+    };
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     sessions().lock().unwrap().insert(
         id,
         Arc::new(DatabaseSession {
             connection: tokio::sync::Mutex::new(connection),
-            options,
-            pid,
+            control,
             cancel: tokio::sync::Notify::new(),
             running: std::sync::atomic::AtomicBool::new(false),
             #[cfg(unix)]
@@ -649,8 +717,9 @@ fn database_error(error: &sqlx::Error) -> String {
         )
 }
 
-async fn query(
-    connection: &mut PgConnection,
+macro_rules! result_reader {
+($name:ident,$ty:ty,$err:path,$decode:expr)=>{async fn $name(
+    connection: &mut $ty,
     sql: &str,
     row_limit: usize,
 ) -> Result<Value, String> {
@@ -661,7 +730,7 @@ async fn query(
     let mut bytes = 0;
     let mut limited = false;
     let mut mixed = false;
-    while let Some(item) = stream.try_next().await.map_err(|e| database_error(&e))? {
+    while let Some(item) = stream.try_next().await.map_err(|e| $err(&e))? {
         let row = match item {
             sqlx::Either::Left(result) => {
                 if columns.is_empty() {
@@ -691,11 +760,11 @@ async fn query(
         }
         let mut values = Vec::new();
         for index in 0..row.len() {
-            let value = row.try_get_raw(index).map_err(|e| database_error(&e))?;
+            let value = row.try_get_raw(index).map_err(|e| $err(&e))?;
             if value.is_null() {
                 values.push(Value::Null);
             } else {
-                let text = value.as_str().map_err(|e| e.to_string())?;
+                let text = ($decode)(&row,index,value)?;
                 bytes += text.len();
                 if bytes > 1024 * 1024 {
                     limited = true;
@@ -712,7 +781,26 @@ async fn query(
     Ok(
         json!({"row_result":row_result,"columns":columns,"rows":rows,"affected":affected,"limited":limited,"mixed":mixed}),
     )
+}};
 }
+result_reader!(
+    query,
+    PgConnection,
+    database_error,
+    |_row: &sqlx::postgres::PgRow, _index: usize, value: sqlx::postgres::PgValueRef<'_>| value
+        .as_str()
+        .map(str::to_owned)
+        .map_err(|_| "数据编码无效".to_string())
+);
+result_reader!(
+    mysql_query,
+    MySqlConnection,
+    mysql::error,
+    |row: &sqlx::mysql::MySqlRow, index: usize, _value| row
+        .try_get_unchecked::<Vec<u8>, _>(index)
+        .map(|v| String::from_utf8_lossy(&v).into_owned())
+        .map_err(|e| mysql::error(&e))
+);
 
 #[cfg(test)]
 mod tests {

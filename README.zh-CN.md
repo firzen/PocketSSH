@@ -4,7 +4,7 @@
 
 <h1 align="center">PocketSSH</h1>
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
-<p align="center"><strong>一个加密工作区，集中管理 SSH 终端、PostgreSQL 连接、Markdown 便签和 TOTP 动态验证码。</strong></p>
+<p align="center"><strong>一个加密工作区，集中管理 SSH 终端、PostgreSQL 和 MySQL 连接、Markdown 便签和 TOTP 动态验证码。</strong></p>
 <p align="center">
   <a href="https://pocketssh.github.io/zh-CN/">项目主页</a> ·
   <a href="https://github.com/firzen/PocketSSH/releases/latest">下载 macOS 和 Android 版</a> ·
@@ -58,7 +58,7 @@ PocketSSH 把日常运维用到的工具放在一起。你可以按服务、客�
 1. 打开**工作区**，点击 **+**，为你管理的服务创建分组。
 2. 添加一条 **Markdown 便签**，写下常用检查步骤。没有服务器或云账号也可以从这一步开始。
 3. 添加一台 **SSH 主机**。首次连接时，通过可信渠道核对主机指纹。
-4. 如果数据库只允许内网访问，添加 **PostgreSQL** 连接，在 **SSH 隧道**中选择已保存的主机。
+4. 如果数据库只允许内网访问，添加 **PostgreSQL** 或 **MySQL** 连接，在 **SSH 隧道**中选择已保存的主机。
 5. 添加**验证器**前，先保留一种独立的备用登录方式。如果使用同步，请先升级所有设备上的客户端。旧版客户端无法打开包含验证器的工作区。
 
 ### 查找和切换项目
@@ -95,7 +95,9 @@ ZMODEM 下载遇到同名文件时会添加数字后缀，保留原文件。上�
 
 </details>
 
-### PostgreSQL
+### PostgreSQL 和 MySQL
+
+首次同步 MySQL 连接前，请将所有设备更新到支持 MySQL 的版本。旧版无法读取含 MySQL 连接的工作区。
 
 你可以直连数据库，也可以通过已保存的 SSH 主机建立隧道。在连接设置中配置 TLS 和服务器证书。删除 SSH 主机前，请先为使用该主机的数据库连接更换隧道。
 
