@@ -51,6 +51,7 @@ fn dispatch(request: &str) -> Result<Value, String> {
         #[cfg(feature = "database")]
         "pg_review" | "pg_prepare" | "pg_stage" | "pg_abort" | "pg_open" | "pg_query" | "pg_objects"
         | "pg_preview" | "pg_close" | "pg_cancel" => database::dispatch(op, &value),
+        "workspace_deletion" => workspace::workspace_deletion(&value),
         "vault_encrypt" | "vault_decrypt" => {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if text("password").chars().count() < 6 {

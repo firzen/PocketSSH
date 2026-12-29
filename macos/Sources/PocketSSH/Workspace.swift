@@ -177,11 +177,12 @@ struct Workspace: View {
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         change {
             try requireEditable()
-            guard postgresProfiles.filter({ $0.sshHostID == host.id }) == linked else { throw CoreFailure(message:L("项目已变化，请重试")) }
+            guard model.hosts.contains(host), postgresProfiles.filter({ $0.sshHostID == host.id }) == linked else { throw CoreFailure(message:L("项目已变化，请重试")) }
             let i=picker.indexOfSelectedItem-1
             var next=WorkspaceConnections(hosts:model.hosts,profiles:postgresProfiles)
             try next.removeHost(host.id,replacement:choices.indices.contains(i) ? choices[i].id : nil)
-            try Vault.store.commit(["hosts.v1":try JSONEncoder().encode(next.hosts),
+            try Vault.store.commit([LocalVault.deletionAccount:try Vault.store.recordDeletion("ssh",item:host.json),
+                                    "hosts.v1":try JSONEncoder().encode(next.hosts),
                                     PostgresProfile.vaultAccount:try JSONEncoder().encode(next.profiles)])
             postgresProfiles=next.profiles
             model.hosts=next.hosts
@@ -474,11 +475,17 @@ struct Workspace: View {
         do { postgresProfiles = try Vault.read(PostgresProfile.vaultAccount).map(PostgresProfile.decode) ?? []; profilesReady=true }
         catch { profilesReady=false; model.message = error.localizedDescription }
     }
-    private func persistPostgresProfiles(_ profiles:[PostgresProfile], preserveHostIDs:Bool = false) throws {
+    private func persistPostgresProfiles(_ profiles:[PostgresProfile], preserveHostIDs:Bool = false, deleting:PostgresProfile? = nil) throws {
         guard !autoSync.busy else { throw CoreFailure(message:L("同步进行中，请稍后保存主机")) }
         let data = try JSONEncoder().encode(profiles)
         _ = try PostgresProfile.decode(data)
         var records = [PostgresProfile.vaultAccount:data]
+        if let deleting {
+            guard postgresProfiles.contains(deleting),
+                  let raw = try JSONSerialization.jsonObject(with:JSONEncoder().encode(deleting)) as? [String:Any]
+            else { throw CoreFailure(message:L("项目已变化，请重试")) }
+            records[LocalVault.deletionAccount] = try Vault.store.recordDeletion("postgres",item:raw)
+        }
         if preserveHostIDs {
             guard model.storageReady else { throw CoreFailure(message:L("本机加密资料尚未成功读取，禁止覆盖已有资料")) }
             records["hosts.v1"] = try JSONEncoder().encode(model.hosts)
@@ -571,7 +578,7 @@ struct Workspace: View {
                     alert.addButton(withTitle:L("取消"))
                     alert.addButton(withTitle:L("删除"))
                     guard alert.runModal() == .alertSecondButtonReturn else { return }
-                    do { try persistPostgresProfiles(postgresProfiles.filter { $0.id != profile.id }) }
+                    do { try persistPostgresProfiles(postgresProfiles.filter { $0.id != profile.id },deleting:profile) }
                     catch { model.message = error.localizedDescription }
                 }
             }

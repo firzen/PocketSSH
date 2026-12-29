@@ -49,6 +49,7 @@ internal data class Project(val index:Int,val record:JSONObject) {
 internal val projectOrder = compareByDescending<Project> { it.record.optDouble("modified",Double.NEGATIVE_INFINITY) }
     .thenBy(naturalOrder) { it.title }.thenBy { it.record.optString("id") }
 
+private const val deletionAccount = "workspace-conflict-deletions.v1"
 internal fun workspaceUpdates(result:JSONObject, config:JSONObject):Map<String,String> {
     val baseline=result.getJSONObject("workspaceBaseline")
     baseline.getJSONArray("groups")
@@ -58,12 +59,26 @@ internal fun workspaceUpdates(result:JSONObject, config:JSONObject):Map<String,S
     config.put("workspaceBaseline",baseline)
     config.put("attachments",result.getJSONArray("attachments"))
     config.put("pendingRemoval",result.getJSONArray("pendingRemoval"))
-    return mapOf(POSTGRES_ACCOUNT to result.getJSONArray("postgres").toString(),
+    val updates = mutableMapOf(POSTGRES_ACCOUNT to result.getJSONArray("postgres").toString(),
         NOTES to result.getJSONArray("notes").toString(), GROUPS to result.getJSONArray("groups").toString(),
         "hosts.v1" to result.getJSONArray("hosts").toString())
+    result.optJSONObject("localDeletions")?.let { updates[deletionAccount]=it.toString() }
+    return updates
 }
 
 internal class WorkspaceSync(private val read:(String)->String?,private val images:NoteImages,private val call:(JSONObject)->JSONObject) {
+    private fun receipts() = JSONObject(read(deletionAccount) ?: "{}")
+    fun removeItem(account:String,item:JSONObject,remaining:JSONArray):Map<String,String> {
+        val kind=when(account) {
+            NOTES -> "markdown"
+            POSTGRES_ACCOUNT -> "postgres"
+            "hosts.v1" -> "ssh"
+            else -> error("Invalid workspace collection")
+        }
+        val result=call(JSONObject().put("op","workspace_deletion").put("kind",kind)
+            .put("item",item).put("receipts",receipts()))
+        return mapOf(account to remaining.toString(),deletionAccount to result.getJSONObject("receipts").toString())
+    }
     fun run(action:JSONObject, saved:JSONObject?):JSONObject {
         action.put("workspaceVersion",4)
         if(action.getString("op").endsWith("_test")) return call(action)
@@ -71,6 +86,7 @@ internal class WorkspaceSync(private val read:(String)->String?,private val imag
         action.put("notes",notes).put("groups",JSONArray(read(GROUPS) ?: "[]"))
             .put("postgres",JSONArray(read(POSTGRES_ACCOUNT) ?: "[]"))
         saved?.optJSONObject("workspaceBaseline")?.let { action.put("workspaceBaseline",it) }
+        action.put("workspaceDeletions",receipts())
         fun transfer(id:String,upload:ByteArray?=null,remove:Boolean=false):JSONObject {
             val op=JSONObject().put("op",if(action.has("config")) "s3_attachment" else "onedrive_attachment")
                 .put("workspaceVersion",4).put("attachment",id)
@@ -98,6 +114,16 @@ internal class WorkspaceSync(private val read:(String)->String?,private val imag
                 upload(id)
             }
             result=call(action)
+        }
+        result.optJSONObject("confirmedDeletions")?.let { confirmed ->
+            val savedReceipts=receipts()
+            for(id in confirmed.keys()) {
+                val revisions=savedReceipts.optJSONArray(id) ?: JSONArray()
+                val revision=confirmed.getString(id)
+                if(revision !in revisions.strings()) revisions.put(revision)
+                savedReceipts.put(id,revisions)
+            }
+            result.put("localDeletions",savedReceipts)
         }
         val received=imageKeys(result.getJSONArray("notes"))
         val obsolete=(known + local.keys + current?.optJSONArray("pendingRemoval")?.strings().orEmpty()) - received.keys

@@ -141,10 +141,12 @@ struct Snapshot {
     items: Vec<Item>,
     deleted: Map<String, i64>,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Baseline {
     items: Map<String, String>,
     groups: Set<String>,
+    #[serde(skip)]
+    deletions: Map<String, Set<String>>,
 }
 fn uuid(seed: &str) -> String {
     let h = hash(seed.as_bytes());
@@ -184,10 +186,35 @@ fn types<'a>(items: impl Iterator<Item = &'a Item>) -> Map<String, u32> {
     supported
 }
 fn revision(kind: &str, name: &str, group: &str, data: &Value) -> String {
-    hash(json!([kind, name, group, data]).to_string().as_bytes())
+    hash(&serde_json::to_vec(&(kind, name, group, data)).expect("serializable workspace item"))
 }
 const CONFLICT_SUFFIX: &str = " (Conflict)";
 impl Item {
+    // Editing metadata is not a second version of a note's content. Keep
+    // whitespace and attachment keys significant; neither is safe to discard.
+    fn same_content(&self, other: &Self) -> bool {
+        if self.kind != other.kind
+            || self.version != other.version
+            || self.name != other.name
+            || self.group_id != other.group_id
+        {
+            return false;
+        }
+        if self.kind != "markdown" {
+            return self.matches_revision(&other.revision);
+        }
+        self.same_note_data(other)
+    }
+
+    fn same_note_data(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (self.data.as_object(), other.data.as_object()) else {
+            return false;
+        };
+        let content = |key: &str| !matches!(key, "modified" | "revision");
+        a.iter().all(|(k, v)| !content(k) || b.get(k) == Some(v))
+            && b.keys().all(|k| !content(k) || a.contains_key(k))
+    }
+
     // Older Android encoders omit empty credential strings. Swift encodes
     // all three. Keep wire revisions intact for integrity checks and V3 bases.
     fn matches_revision(&self, expected: &str) -> bool {
@@ -270,6 +297,50 @@ impl Item {
         Ok(v)
     }
 }
+impl Item {
+    fn from_native(raw: &Value, kind: &str) -> Result<(Self, String), String> {
+        let mut data = raw.as_object().ok_or(INVALID)?.clone();
+        let id = raw["id"].as_str().ok_or(INVALID)?.to_uppercase();
+        let group = raw["group"]
+            .as_str()
+            .filter(|x| !x.is_empty())
+            .unwrap_or("未分组");
+
+        let key = if kind == "markdown" { "title" } else { "name" };
+        let name = raw[key].as_str().ok_or(INVALID)?.to_owned();
+        for k in ["id", "group", key] {
+            data.remove(k);
+        }
+        let mut item = Item {
+            id,
+            kind: kind.into(),
+            version: 1,
+            group_id: group_id(group),
+            name,
+            data: Value::Object(data),
+            revision: String::new(),
+        };
+        item.update();
+        Ok((item, group.to_owned()))
+    }
+}
+
+// Use the same normalization as sync, including the default group and SSH fields.
+pub fn workspace_deletion(r: &Value) -> Result<Value, String> {
+    let mut receipts: Map<String, Set<String>> =
+        serde_json::from_value(r["receipts"].clone()).map_err(|_| INVALID)?;
+    let kind = r["kind"].as_str().ok_or(INVALID)?;
+    if !matches!(kind, "markdown" | "ssh" | "postgres") {
+        return Err(INVALID.into());
+    }
+    let (item, _) = Item::from_native(&r["item"], kind)?;
+    if !valid_id(&item.id) {
+        return Err(INVALID.into());
+    }
+    receipts.entry(item.id).or_default().insert(item.revision);
+    Ok(json!({"receipts":receipts}))
+}
+
 impl Snapshot {
     fn attachment_ids(&self) -> Set<String> {
         self.items
@@ -308,28 +379,9 @@ impl Snapshot {
             ("notes", "markdown"),
         ] {
             for raw in r[field].as_array().ok_or(INVALID)? {
-                let mut data = raw.as_object().ok_or(INVALID)?.clone();
-                let id = raw["id"].as_str().ok_or(INVALID)?.to_uppercase();
-                let group = raw["group"]
-                    .as_str()
-                    .filter(|x| !x.is_empty())
-                    .unwrap_or("未分组");
-                groups.insert(group.into());
-                let key = if kind == "markdown" { "title" } else { "name" };
-                let name = raw[key].as_str().ok_or(INVALID)?.to_owned();
-                for k in ["id", "group", key] {
-                    data.remove(k);
-                }
-                let mut item = Item {
-                    id: id.clone(),
-                    kind: kind.into(),
-                    version: 1,
-                    group_id: group_id(group),
-                    name,
-                    data: Value::Object(data),
-                    revision: String::new(),
-                };
-                item.update();
+                let (item, group) = Item::from_native(raw, kind)?;
+                groups.insert(group);
+                let id = item.id.clone();
                 if items.insert(id, item).is_some() {
                     return Err(INVALID.into());
                 }
@@ -390,6 +442,15 @@ impl Snapshot {
             .map(|i| (i.id.clone(), i.clone()))
             .collect();
         let mut deleted = remote.deleted.clone();
+        for (id, revisions) in &base.deletions {
+            if items
+                .get(id)
+                .is_some_and(|i| revisions.iter().any(|rev| i.matches_revision(rev)))
+            {
+                items.remove(id);
+                deleted.insert(id.clone(), chrono::Utc::now().timestamp());
+            }
+        }
         for (id, old) in &base.items {
             if !local.contains_key(id) && items.get(id).is_some_and(|x| x.matches_revision(old)) {
                 items.remove(id);
@@ -406,8 +467,7 @@ impl Snapshot {
                 if other.kind != item.kind {
                     return Err(INVALID.into());
                 }
-                if item.matches_revision(&other.revision) || other.matches_revision(&item.revision)
-                {
+                if item.same_content(other) || other.matches_revision(&item.revision) {
                     continue;
                 }
                 if !old.is_some_and(|rev| other.matches_revision(rev)) {
@@ -416,13 +476,40 @@ impl Snapshot {
                     copy.id = uuid(&format!("conflict/{id}/{}", other.revision));
                     copy.name.push_str(CONFLICT_SUFFIX);
                     copy.update();
-                    items.entry(copy.id.clone()).or_insert(copy);
+                    if !items.contains_key(&copy.id)
+                        && !local.contains_key(&copy.id)
+                        && (deleted.contains_key(&copy.id)
+                            || base.deletions.get(&copy.id).is_some_and(|revisions| {
+                                revisions
+                                    .iter()
+                                    .any(|revision| copy.matches_revision(revision))
+                            }))
+                    {
+                        deleted
+                            .entry(copy.id.clone())
+                            .or_insert_with(|| chrono::Utc::now().timestamp());
+                    } else if !local.contains_key(&copy.id) {
+                        items.entry(copy.id.clone()).or_insert(copy);
+                    }
                 }
             } else if deleted.contains_key(id) && old.is_none() {
                 continue;
             }
             deleted.remove(id);
             items.insert(id.clone(), item.clone());
+        }
+        // A newly linked database must not lose its tunnel during a merge.
+        let linked: Set<_> = items
+            .values()
+            .filter(|i| i.kind == "postgres")
+            .filter_map(|i| i.data["sshHostID"].as_str())
+            .map(str::to_ascii_uppercase)
+            .collect();
+        for host in remote.items.iter().chain(&self.items) {
+            if host.kind == "ssh" && linked.contains(&host.id) && deleted.remove(&host.id).is_some()
+            {
+                items.insert(host.id.clone(), host.clone());
+            }
         }
         let mut groups: Set<_> = remote.groups.iter().map(|g| g.name.clone()).collect();
         let here: Set<_> = self.groups.iter().map(|g| g.name.clone()).collect();
@@ -588,6 +675,29 @@ mod tests {
             "postgres":[{"id":uuid("b"),"name":"PG","group":"dev","host":"example.invalid","port":5432,"user":"demo","database":"demo","tls":"verify-full","sshHostID":uuid("a")}],
             "notes":[{"id":uuid("c"),"group":"dev","title":"note","modified":123.456,"revision":uuid("v"),"text":"# test"}]})
     }
+    #[test]
+    fn new_remote_tunnel_keeps_its_deleted_host() {
+        let r = request();
+        let remote = Snapshot::from_request(&r).unwrap();
+        let mut local = r.clone();
+        local["hosts"] = json!([]);
+        local["postgres"] = json!([]);
+        let mut base = Baseline::default();
+        base.deletions = serde_json::from_value(
+            workspace_deletion(&json!({"kind":"ssh","item":r["hosts"][0],"receipts":{}})).unwrap()
+                ["receipts"]
+                .take(),
+        )
+        .unwrap();
+        let next = Snapshot::from_request(&local)
+            .unwrap()
+            .merge(&remote, &base)
+            .unwrap();
+        let output = next.output().unwrap();
+        assert_eq!(output["hosts"][0]["id"], r["hosts"][0]["id"]);
+        assert_eq!(output["postgres"][0]["sshHostID"], output["hosts"][0]["id"]);
+    }
+
     #[test]
     fn unified_roundtrip_and_deletions() {
         let store = Memory::default();

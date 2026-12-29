@@ -119,6 +119,7 @@ import CryptoKit
         request["notes"] = payload
         request["groups"] = sentGroups.sorted()
         request["password"] = password
+        request["workspaceDeletions"] = try vault.deletionReceipts()
         if let baseline = try vault.read(account) ?? vault.read(legacy) {
             request["workspaceBaseline"] = try JSONSerialization.jsonObject(with:baseline)
         }
@@ -145,6 +146,13 @@ import CryptoKit
         let pgData = try JSONSerialization.data(withJSONObject:postgres,options:.sortedKeys)
         _ = try PostgresProfile.decode(pgData)
         var updates = settings
+        if let confirmed = result["confirmedDeletions"] as? [String:String] {
+            var receipts = try vault.deletionReceipts()
+            for (id,revision) in confirmed where receipts[id]?.contains(revision) != true {
+                receipts[id,default:[]].append(revision)
+            }
+            updates[LocalVault.deletionAccount] = try JSONEncoder().encode(receipts)
+        }
         var received = Set<String>()
         for (i,note) in mergedNotes.enumerated() {
             let keys = notes[i]["attachmentKeys"] as? [String:String] ?? [:]

@@ -225,13 +225,13 @@ struct MarkdownNote: Identifiable, Codable, Equatable {
             save()
         }
     }
-    private func commit(_ mutate:(inout Archive)->Void) throws {
+    private func commit(updates:[String:Data] = [:],_ mutate:(inout Archive)->Void) throws {
         guard save() else { throw CoreFailure(message:error) }
         let old = archive
         mutate(&archive)
         do {
             try MarkdownNote.validate(notes)
-            try persist()
+            try store(archive,updates:updates)
             didChange?(5)
         } catch { archive = old; throw error }
     }
@@ -242,7 +242,17 @@ struct MarkdownNote: Identifiable, Codable, Equatable {
         }
     }
     func remove(_ id:UUID) throws {
-        try commit { $0.items.removeAll { $0.id == id } }
+        var updates = [String:Data]()
+        if let note = item(id) {
+            var raw = try JSONSerialization.jsonObject(with:JSONEncoder().encode(note)) as! [String:Any]
+            var keys = [String:String]()
+            for ref in AttachmentStore.references(note.text) {
+                keys[ref] = try attachments.key(ref).base64EncodedString()
+            }
+            if !keys.isEmpty { raw["attachmentKeys"] = keys }
+            updates[LocalVault.deletionAccount] = try vault.recordDeletion("markdown",item:raw)
+        }
+        try commit(updates:updates) { $0.items.removeAll { $0.id == id } }
         close(id)
         positions[id] = nil
     }

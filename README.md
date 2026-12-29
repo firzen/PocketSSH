@@ -152,6 +152,8 @@ On macOS, after a full sync sets the provider, automatic sync runs on launch, af
 
 Each target has its own local baseline. Unchanged items follow the cloud, simultaneous edits retain a conflict copy, and deletions propagate. When the cloud ETag matches the cached index, only metadata is requested for an unchanged workspace. A local text edit uploads the changed body and index. Conditional writes retry after concurrent changes. The client verifies the index by reading it back. It checks immutable uploads against a provider SHA-256 checksum when available and otherwise reads them back. The encrypted object limit is 32 MiB and Markdown text is limited to 2 MiB per note for sync.
 
+Switching between S3 and OneDrive reuses existing conflict copies instead of creating another copy of the same version. Note modification times and revision identifiers alone do not create a conflict. Deleting an SSH host, PostgreSQL connection or note saves its ID and version digest in the device’s encrypted vault. The device uses this record across sync targets to suppress the exact deleted version. A device also remembers confirmed cloud deletions for previously synced versions. Missing projects alone do not imply a deletion on another target. A genuinely edited remote item is retained. Generated note copies whose full content matches their original are removed during sync; whitespace differences, edited copies and manually named notes are retained.
+
 ## Data protection and current limits
 
 - **Local data:** macOS protects local records with a unified encryption password and optional automatic unlock. Android uses encrypted storage protected by Keystore.

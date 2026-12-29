@@ -88,6 +88,17 @@ final class LocalVault {
         guard let entries else { throw CoreFailure(message:L("请先解锁本机资料")) }
         return entries[account]
     }
+    // Keep the previous key so existing conflict deletion records survive upgrades.
+    static let deletionAccount = "workspace-conflict-deletions.v1"
+    func deletionReceipts() throws -> [String:[String]] {
+        guard let data = try read(Self.deletionAccount) else { return [:] }
+        return try JSONDecoder().decode([String:[String]].self,from:data)
+    }
+    func recordDeletion(_ kind:String,item:[String:Any]) throws -> Data {
+        let result = try Core.call(["op":"workspace_deletion","kind":kind,"item":item,"receipts":try deletionReceipts()])
+        guard let receipts = result["receipts"] as? [String:[String]] else { throw CoreFailure(message:L("工作区资料无效，未覆盖原资料")) }
+        return try JSONEncoder().encode(receipts)
+    }
     func save(_ data: Data, account: String) throws { try commit([account:data]) }
     func initialize(password: String, remember: Bool, initial: [String:Data]) throws {
         guard !exists, entries == nil else { throw CoreFailure(message:L("已有本机资料，请解锁后使用")) }

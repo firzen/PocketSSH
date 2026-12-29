@@ -21,6 +21,14 @@ private func check(_ condition: Bool, _ message: String) throws {
         try vault.save(JSONEncoder().encode([profile]),account:PostgresProfile.vaultAccount)
         let book = NoteBook(vault:vault)
         book.load()
+        let removed = MarkdownNote(title:"ordinary",group:"dev",text:"old version")
+        let deletedID = removed.id.uuidString
+        try book.put(removed)
+        try book.remove(removed.id)
+        let reopenedVault = LocalVault(directory:directory)
+        try reopenedVault.unlock(password:password,remember:false)
+        let saved = try reopenedVault.deletionReceipts()
+        try check(saved[deletedID]?.first?.count == 64,"Deletion did not survive reopening")
         try book.group("empty")
         try book.put(MarkdownNote(title:"Markdown",group:"dev",text:"# Test"))
         var profileBaseline = false
@@ -35,6 +43,8 @@ private func check(_ condition: Bool, _ message: String) throws {
             lastEndpoint = (request["config"] as? [String:Any])?["endpoint"] as? String ?? ""
             if fail { throw CoreFailure(message:"simulated offline") }
             if request["op"] as? String == "s3_test" { return [:] }
+            let deletions = request["workspaceDeletions"] as? [String:[String]]
+            try check(deletions?[deletedID] == saved[deletedID],"S3 omitted deletions observed in another target")
             try check((request["notes"] as? [[String:Any]])?.first?["text"] as? String == "# Test","Workspace omitted note")
             try check((request["groups"] as? [String])?.contains("empty") == true,"Workspace omitted empty group")
             profileBaseline = request["workspaceBaseline"] != nil
@@ -101,6 +111,8 @@ private func check(_ condition: Bool, _ message: String) throws {
             if op=="onedrive_auth_refresh" {return ["access_token":UUID().uuidString,"refresh_token":UUID().uuidString,"expires_at":Date().timeIntervalSince1970+3600]}
             if driveFail {throw CoreFailure(message:"simulated offline")}
             if op == "onedrive_test" { return [:] }
+            let deletions = request["workspaceDeletions"] as? [String:[String]]
+            try check(deletions?[deletedID] == saved[deletedID],"OneDrive omitted deletions observed in another target")
             driveBaseline=request["workspaceBaseline"] != nil
             let profiles = request["postgres"] as? [[String:Any]] ?? []
             try check(profiles.first?["id"] as? String == profile.id.uuidString,"OneDrive request omitted the PostgreSQL profile")

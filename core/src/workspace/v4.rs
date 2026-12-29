@@ -197,40 +197,82 @@ fn current(store: &impl BlobStore, cache: &Value) -> Result<Option<Current>, Str
     }
     store.get_blob(INDEX)
 }
-fn output(next: &Snapshot, current: &Current) -> Result<Value, String> {
+fn output(next: &Snapshot, current: &Current, base: &Baseline) -> Result<Value, String> {
     let mut result = next.output()?;
+    // Only confirmed cloud tombstones with a known prior revision can travel
+    // to another target. Never infer a cross-target delete from absence.
+    let confirmed: Map<_, _> = base
+        .items
+        .iter()
+        .filter(|(id, _)| next.deleted.contains_key(*id))
+        .collect();
+    if !confirmed.is_empty() {
+        result["confirmedDeletions"] = json!(confirmed);
+    }
     result["workspaceBaseline"]["v4"] =
         json!({"etag":current.etag,"index":B64.encode(&current.bytes)});
     Ok(result)
 }
-// Repair only exact, generated SSH duplicates. A user-created suffix, a
-// changed credential, an edited copy or a tunnel reference must survive.
-fn repair_ssh_copies(snapshot: &mut Snapshot) {
-    let linked: Set<_> = snapshot
-        .items
-        .iter()
-        .filter(|i| i.kind == "postgres")
-        .filter_map(|i| i.data["sshHostID"].as_str())
-        .map(str::to_ascii_uppercase)
-        .collect();
-    let mut redundant = Set::new();
-    for copy in &snapshot.items {
-        if copy.kind != "ssh" || linked.contains(&copy.id) {
-            continue;
+// Index by source name and group. Compute the original revision once per
+// copy, even when multiple unrelated notes share a title.
+fn repair_copies(snapshot: &mut Snapshot) {
+    let mut originals = std::collections::HashMap::<_, Vec<&Item>>::new();
+    let mut linked = Set::new();
+    for item in &snapshot.items {
+        if item.kind == "postgres" {
+            if let Some(id) = item.data["sshHostID"].as_str() {
+                linked.insert(id.to_ascii_uppercase());
+            }
+        } else {
+            originals
+                .entry((
+                    item.kind.as_str(),
+                    item.group_id.as_str(),
+                    item.name.as_str(),
+                ))
+                .or_default()
+                .push(item);
         }
+    }
+    let mut redundant = Set::new();
+    let mut preserved = std::collections::HashMap::new();
+    for copy in &snapshot.items {
         let Some(name) = copy.name.strip_suffix(CONFLICT_SUFFIX) else {
             continue;
         };
-        let source_revision = revision("ssh", name, &copy.group_id, &copy.data);
-        if snapshot.items.iter().any(|original| {
-            original.kind == "ssh"
-                && original.name == name
-                && original.group_id == copy.group_id
-                && original.version == copy.version
-                && uuid(&format!("conflict/{}/{}", original.id, source_revision)) == copy.id
-                && original.matches_revision(&source_revision)
-        }) {
-            redundant.insert(copy.id.clone());
+        let Some(candidates) = originals.get(&(copy.kind.as_str(), copy.group_id.as_str(), name))
+        else {
+            continue;
+        };
+        if linked.contains(&copy.id) {
+            continue;
+        }
+        let source = revision(&copy.kind, name, &copy.group_id, &copy.data);
+        for original in candidates {
+            if original.version != copy.version
+                || uuid(&format!("conflict/{}/{}", original.id, source)) != copy.id
+            {
+                continue;
+            }
+            if original.matches_revision(&source)
+                || (copy.kind == "markdown" && original.same_note_data(copy))
+            {
+                redundant.insert(copy.id.clone());
+            } else if copy.kind == "markdown" {
+                // Keep one proven, unedited copy of each version's content.
+                let fields: Map<_, _> = copy
+                    .data
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(k, _)| !matches!(k.as_str(), "modified" | "revision"))
+                    .collect();
+                let digest = hash(&serde_json::to_vec(&fields).expect("serializable note"));
+                if preserved.insert((&original.id, digest), ()).is_some() {
+                    redundant.insert(copy.id.clone());
+                }
+            }
+            break;
         }
     }
     snapshot.items.retain(|i| !redundant.contains(&i.id));
@@ -238,6 +280,7 @@ fn repair_ssh_copies(snapshot: &mut Snapshot) {
         snapshot.deleted.insert(id, chrono::Utc::now().timestamp());
     }
 }
+
 fn attempt(
     store: &impl BlobStore,
     r: &Value,
@@ -257,11 +300,9 @@ fn attempt(
         let mut remote = decode(&c.bytes, password)?;
         // The authenticated index supplies the revisions and group list.
         // Skip rebuilding the remote body set for an unchanged workspace.
-        if !remote
-            .items
-            .iter()
-            .any(|i| i.kind == "ssh" && i.name.ends_with(CONFLICT_SUFFIX))
-            && remote.groups == local.groups
+        if !remote.items.iter().any(|i| {
+            matches!(i.kind.as_str(), "ssh" | "markdown") && i.name.ends_with(CONFLICT_SUFFIX)
+        }) && remote.groups == local.groups
             && remote.items.len() == local.items.len()
             && remote.items.iter().zip(&local.items).all(|(a, b)| {
                 a.id == b.id
@@ -271,14 +312,14 @@ fn attempt(
                     && !remote.deleted.contains_key(&a.id)
             })
         {
-            return output(local, c);
+            return output(local, c, base);
         }
         previous = remote.attachment_ids();
         bodies = hydrate(store, &mut remote, local, base)?;
         let mut next = local.merge(&remote, base)?;
-        repair_ssh_copies(&mut next);
+        repair_copies(&mut next);
         if next == remote {
-            return output(&next, c);
+            return output(&next, c, base);
         }
         next
     } else if !cache.is_null() {
@@ -289,7 +330,7 @@ fn attempt(
         let legacy: Snapshot = serde_json::from_slice(&clear).map_err(|_| UPGRADE)?;
         legacy.output()?;
         let mut merged = local.merge(&legacy, base)?;
-        repair_ssh_copies(&mut merged);
+        repair_copies(&mut merged);
         previous = legacy.attachment_ids();
         migrate_images(
             store,
@@ -352,7 +393,7 @@ fn attempt(
     if verified.bytes != bytes {
         return Err(VERIFY.into());
     }
-    let mut result = output(&next, &verified)?;
+    let mut result = output(&next, &verified, base)?;
     result["uploaded"] = json!(true);
     // Each new body has a fresh random key. Writers can only reuse IDs in
     // their current parent index. Removed IDs cannot reappear in descendants.
@@ -379,12 +420,18 @@ pub fn dispatch(store: &impl BlobStore, r: &Value) -> Result<Value, String> {
         return Err("重建同步空间需要明确确认".into());
     }
     let local = Snapshot::from_request(r)?;
-    let base: Baseline = r
+    let mut base: Baseline = r
         .get("workspaceBaseline")
         .map(|v| serde_json::from_value(v.clone()))
         .transpose()
         .map_err(|_| INVALID)?
         .unwrap_or_default();
+    if let Some(receipts) = r.get("workspaceDeletions") {
+        base.deletions = serde_json::from_value(receipts.clone()).map_err(|_| INVALID)?;
+        for item in &local.items {
+            base.deletions.remove(&item.id);
+        }
+    }
     for _ in 0..3 {
         match attempt(store, r, &local, &base, password, rebuild) {
             Err(e) if e == CONFLICT && !rebuild => continue,
@@ -512,10 +559,267 @@ mod tests {
                 }
             }
             let mut x = Snapshot::from_request(&r).unwrap();
-            repair_ssh_copies(&mut x);
+            repair_copies(&mut x);
             assert_eq!(x.items.iter().filter(|i| i.kind == "ssh").count(), 2);
         }
     }
+    #[test]
+    fn switching_targets_reuses_preserved_versions() {
+        let s3 = Cloud::default();
+        let drive = Cloud::default();
+        let r = request();
+        let mut local = run(&s3, &r);
+        let mut drive_old = run(&drive, &r);
+        let mut drive_base = drive_old["workspaceBaseline"].clone();
+        let edited_id = local["notes"][0]["id"].clone();
+        local["notes"][0]["text"] = json!("S3 edit");
+        local["notes"][0]["revision"] = json!(uuid("s3 edit"));
+        local = run(&s3, &local);
+        drive_old["notes"][0]["text"] = json!("OneDrive edit");
+        drive_old["notes"][0]["revision"] = json!(uuid("drive edit"));
+        drive_old = run(&drive, &drive_old);
+        let mut s3_base = local["workspaceBaseline"].clone();
+        for _ in 0..3 {
+            // Return to each target with its own baseline, while the other
+            // target and device can still hold the opposite original version.
+            local["workspaceBaseline"] = drive_base;
+            local = run(&drive, &local);
+            drive_base = local["workspaceBaseline"].clone();
+            assert_eq!(local["notes"].as_array().unwrap().len(), 4);
+            local["workspaceBaseline"] = s3_base;
+            local = run(&s3, &local);
+            s3_base = local["workspaceBaseline"].clone();
+            assert_eq!(local["notes"].as_array().unwrap().len(), 4);
+            // A stale peer republishes the old original; the saved conflict
+            // already contains it and must not grow another copy.
+            drive_old = run(&drive, &drive_old);
+        }
+        let note = drive_old["notes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["id"] == edited_id)
+            .unwrap();
+        note["text"] = json!("a genuinely new edit");
+        note["revision"] = json!(uuid("new edit"));
+        run(&drive, &drive_old);
+        let note = local["notes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["id"] == edited_id)
+            .unwrap();
+        note["text"] = json!("another local edit");
+        note["revision"] = json!(uuid("new local edit"));
+        local["workspaceBaseline"] = drive_base;
+        let next = run(&drive, &local);
+        assert_eq!(next["notes"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn ordinary_deletions_follow_switches_and_peers_but_preserve_edits() {
+        let s3 = Cloud::default();
+        let drive = Cloud::default();
+        let changed = Cloud::default();
+        let mut r = request();
+        r["hosts"] = json!([{"id":uuid("h"),"name":"host","address":"example.invalid","user":"demo","group":""}]);
+        r["postgres"] = json!([{"id":uuid("p"),"name":"db","host":"example.invalid","user":"demo","database":"db","port":5432,"tls":"verify-full","group":""}]);
+        let mut local = run(&s3, &r);
+        let mut peer = local.clone();
+        run(&drive, &r);
+        let mut newer = r.clone();
+        newer["hosts"][0]["user"] = json!("edited");
+        newer["postgres"][0]["database"] = json!("edited");
+        newer["notes"][0]["text"] = json!("edited");
+        run(&changed, &newer);
+        let mut receipts = json!({});
+        for (field, kind) in [
+            ("hosts", "ssh"),
+            ("postgres", "postgres"),
+            ("notes", "markdown"),
+        ] {
+            let item = r[field][0].clone();
+            receipts = workspace_deletion(&json!({"receipts":receipts,"kind":kind,"item":item}))
+                .unwrap()["receipts"]
+                .take();
+            local[field]
+                .as_array_mut()
+                .unwrap()
+                .retain(|v| v["id"] != item["id"]);
+        }
+        local["workspaceDeletions"] = receipts.clone();
+        local = run(&s3, &local);
+        peer = run(&s3, &peer);
+        assert_eq!(peer["confirmedDeletions"].as_object().unwrap().len(), 3);
+        local.as_object_mut().unwrap().remove("workspaceBaseline");
+        local["workspaceDeletions"] = receipts;
+        let next = run(&drive, &local);
+        assert_eq!(next["hosts"], json!([]));
+        assert_eq!(next["postgres"], json!([]));
+        assert_eq!(next["notes"].as_array().unwrap().len(), 2);
+        let kept = run(&changed, &local);
+        assert_eq!(kept["hosts"][0]["user"], "edited");
+        assert_eq!(kept["postgres"][0]["database"], "edited");
+        assert!(kept["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["text"] == "edited"));
+    }
+
+    #[test]
+    fn deleted_conflict_stays_deleted_across_targets() {
+        let s3 = Cloud::default();
+        let drive = Cloud::default();
+        let r = request();
+        let original = Snapshot::from_request(&r)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.kind == "markdown")
+            .unwrap();
+        let mut copy = original.clone();
+        copy.id = uuid(&format!("conflict/{}/{}", original.id, original.revision));
+        copy.name.push_str(CONFLICT_SUFFIX);
+        copy.update();
+        let mut local = r.clone();
+        let note = local["notes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["id"] == original.id)
+            .unwrap();
+        note["text"] = json!("current version");
+        note["revision"] = json!(uuid("current"));
+        local["notes"]
+            .as_array_mut()
+            .unwrap()
+            .push(copy.native("dev").unwrap());
+        let mut local = run(&s3, &local);
+        let receipt = workspace_deletion(
+            &json!({"kind":"markdown","item":copy.native("dev").unwrap(),"receipts":{}}),
+        )
+        .unwrap();
+        let persisted = serde_json::to_vec(&receipt["receipts"]).unwrap();
+        local["notes"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|n| n["id"] != copy.id);
+        local = run(&s3, &local);
+        assert!(local["workspaceBaseline"]["items"].get(&copy.id).is_none());
+        local["workspaceDeletions"] = serde_json::from_slice(&persisted).unwrap();
+
+        // The second provider has never seen this device's deletion, and
+        // holds the old original without a copy. Do not recreate the copy.
+        run(&drive, &r);
+        local.as_object_mut().unwrap().remove("workspaceBaseline");
+        let next = run(&drive, &local);
+        assert_eq!(next["notes"].as_array().unwrap().len(), 3);
+        assert!(next["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["text"] == "current version"));
+
+        // Also remove an unchanged copy that is still present in a target
+        // whose baseline did not contain it when this device last synced.
+        let drive = Cloud::default();
+        let mut old = r.clone();
+        let note = old["notes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["id"] == original.id)
+            .unwrap();
+        note["text"] = json!("current version");
+        note["revision"] = json!(uuid("current"));
+        old["notes"]
+            .as_array_mut()
+            .unwrap()
+            .push(copy.native("dev").unwrap());
+        run(&drive, &old);
+        assert_eq!(run(&drive, &local)["notes"].as_array().unwrap().len(), 3);
+
+        // An actual edit to the deleted copy is not the known deleted version.
+        let drive = Cloud::default();
+        old["notes"].as_array_mut().unwrap().last_mut().unwrap()["text"] = json!("new copy edit");
+        run(&drive, &old);
+        let next = run(&drive, &local);
+        assert!(next["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["text"] == "new copy edit"));
+    }
+
+    #[test]
+    fn note_metadata_is_not_a_conflict_and_only_proven_copies_are_removed() {
+        let s = Cloud::default();
+        let r = request();
+        let original = Snapshot::from_request(&r)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.kind == "markdown")
+            .unwrap();
+        run(&s, &r);
+        let mut local = r.clone();
+        local["notes"][0]["modified"] = json!(999.0);
+        local["notes"][0]["revision"] = json!(uuid("metadata only"));
+        assert_eq!(run(&s, &local)["notes"].as_array().unwrap().len(), 3);
+
+        let mut copy = original.clone();
+        copy.id = uuid(&format!("conflict/{}/{}", original.id, original.revision));
+        copy.name.push_str(CONFLICT_SUFFIX);
+        copy.update();
+        let mut snapshot = Snapshot::from_request(&r).unwrap();
+        snapshot.items.push(copy.clone());
+        repair_copies(&mut snapshot);
+        assert_eq!(snapshot.items.len(), 3);
+        assert!(snapshot.deleted.contains_key(&copy.id));
+        for case in 0..4 {
+            let mut snapshot = Snapshot::from_request(&r).unwrap();
+            let mut candidate = copy.clone();
+            match case {
+                0 => candidate.id = uuid("manually named"),
+                1 => candidate.data["text"] = json!("edited copy"),
+                2 => {
+                    candidate.data["text"] =
+                        json!(format!("{} ", original.data["text"].as_str().unwrap()))
+                }
+                _ => candidate.data["attachmentKeys"] = json!({"different":"key"}),
+            }
+            candidate.update();
+            snapshot.items.push(candidate);
+            repair_copies(&mut snapshot);
+            assert_eq!(snapshot.items.len(), 4);
+        }
+    }
+
+    #[test]
+    fn equivalent_copies_and_unrelated_missing_projects() {
+        let r = request();
+        let mut snapshot = Snapshot::from_request(&r).unwrap();
+        let original = snapshot.items[0].clone();
+        for n in 0..2 {
+            let mut copy = original.clone();
+            copy.data["text"] = json!("different from original");
+            copy.data["modified"] = json!(n);
+            copy.update();
+            copy.id = uuid(&format!("conflict/{}/{}", original.id, copy.revision));
+            copy.name.push_str(CONFLICT_SUFFIX);
+            copy.update();
+            snapshot.items.push(copy);
+        }
+        repair_copies(&mut snapshot);
+        assert_eq!(snapshot.items.len(), 4);
+        let mut empty = r.clone();
+        empty["notes"] = json!([]);
+        let local = Snapshot::from_request(&empty).unwrap();
+        let merged = local.merge(&snapshot, &Baseline::default()).unwrap();
+        assert_eq!(merged.items.len(), 4);
+    }
+
     #[test]
     fn incremental() {
         let s = Cloud::default();

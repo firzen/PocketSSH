@@ -16,6 +16,7 @@ internal const val POSTGRES_ACCOUNT = "postgres-profiles.v1"
 internal class PostgresWorkspace(
     private val activity: MainActivity,
     private val vault: Vault,
+    private val syncer: WorkspaceSync,
     private val core: (JSONObject) -> JSONObject,
     private val hosts: () -> JSONArray,
     private val trusted: () -> JSONObject,
@@ -67,7 +68,10 @@ internal class PostgresWorkspace(
             if (item.getString("id") != profile.getString("id")) next.put(item)
         }
         if (!remove) next.put(profile.touch())
-        vault.write(POSTGRES_ACCOUNT, next.toString())
+        if(remove) {
+            val current=saved.records().single { it.getString("id")==profile.getString("id") }
+            vault.writeAll(syncer.removeItem(POSTGRES_ACCOUNT,current,next))
+        } else vault.write(POSTGRES_ACCOUNT, next.toString())
         onProfilesChanged()
     }
 

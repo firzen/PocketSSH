@@ -122,7 +122,7 @@ class MainActivity : Activity() {
                 else -> error(L("附件缺失或损坏"))
             }
         }
-        postgres = PostgresWorkspace(this,vault,::core,{ hosts },{ trusted },
+        postgres = PostgresWorkspace(this,vault,syncer,::core,{ hosts },{ trusted },
             { if (light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme }, { renderHosts();changed() }) { vaultReady && !syncBusy }
         zmodem = ZmodemTransfers(this,{core(it)},{notice(it)})
         appLock = runCatching { AppLock(vault) }.getOrNull()
@@ -322,7 +322,8 @@ class MainActivity : Activity() {
         val next=JSONArray(notes.records().filter { it.getString("id")!=note.getString("id") })
         if(!remove) next.put(note)
         val keys=imageKeys(next)
-        vault.write(NOTES,next.toString())
+        if(remove) vault.writeAll(syncer.removeItem(NOTES,notes.records().first { it.getString("id")==note.getString("id") },next))
+        else vault.write(NOTES,next.toString())
         notes=next
         if(open!=null && open.title!=note.getString("title")) {
             open.title=note.getString("title")
@@ -570,7 +571,10 @@ class MainActivity : Activity() {
                                             else {
                                                 val retained=hosts.records().filter { it !== host }
                                                 if(retained.size!=hosts.length()) {
-                                                    saveHosts(JSONArray(retained));renderHosts();changed()
+                                                    val next=JSONArray(retained)
+                                                    vault.writeAll(syncer.removeItem("hosts.v1",host,next))
+                                                    hosts=next
+                                                    renderHosts();changed()
                                                 }
                                             }
                                         }.onFailure { notice(L("保存失败")) }

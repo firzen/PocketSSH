@@ -10,6 +10,30 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 
 class WorkspaceTest {
+    @Test fun deletionsFollowProviderSwitchWithoutDeletingPresentItems() {
+        val dir=Files.createTempDirectory("workspace-deletions").toFile()
+        try {
+            val removed=newID()
+            val note=JSONObject().put("id",removed).put("title","ordinary").put("text","body")
+            val saved=mutableMapOf(NOTES to JSONArray().put(note).toString())
+            fun client()=WorkspaceSync(saved::get,NoteImages(dir)) { action ->
+                if(action.getString("op")=="workspace_deletion") {
+                    assertEquals(removed,action.getJSONObject("item").getString("id"))
+                    JSONObject().put("receipts",action.getJSONObject("receipts").put(removed,JSONArray().put("revision")))
+                } else {
+                    assertEquals(setOf("revision"),action.getJSONObject("workspaceDeletions").getJSONArray(removed).strings())
+                    response(JSONArray())
+                }
+            }
+            saved.putAll(client().removeItem(NOTES,note,JSONArray()))
+            val config=JSONObject()
+            val result=client().run(JSONObject().put("op","sync").put("config",JSONObject()).put("hosts",JSONArray()),null)
+            saved.putAll(workspaceUpdates(result,config))
+            saved["autosync.v1"]=config.toString()
+            client().run(JSONObject().put("op","onedrive_sync").put("hosts",JSONArray()),null)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun orderAndSearch() {
         assertEquals(listOf("dev2","dev10","未分组"),listOf("dev10","未分组","dev2").sortedWith(folderOrder))
         val pg=Project(-1,JSONObject().put("name","db").put("modified",1))
@@ -39,7 +63,7 @@ class WorkspaceTest {
             var transfers=0
             var removals=0
             val config=JSONObject()
-            val sync=WorkspaceSync({ when(it) { NOTES->local.toString();GROUPS->"""["empty"]""";else->"[]" } },images) { op->
+            val sync=WorkspaceSync({ when(it) { NOTES->local.toString();GROUPS->"""["empty"]""";POSTGRES_ACCOUNT->"[]";else->null } },images) { op->
                 assertEquals(4,op.getInt("workspaceVersion"))
                 if(op.getString("op")=="sync") {
                     assertEquals("empty",op.getJSONArray("groups").getString(0))
