@@ -43,8 +43,8 @@ internal data class Project(val index:Int,val record:JSONObject) {
     val title:String = record.optString(if(index == -2) "title" else "name")
     val folder = record.folder()
     fun matches(q:String) = q.isBlank() || folder.contains(q,true) ||
-        (if(index == -2) "Markdown" else if(index == -1) "PostgreSQL" else "SSH").contains(q,true) ||
-        listOf("title","name","text","address","host","database","user").any { record.optString(it).contains(q,true) }
+        (if(index == -2) "Markdown" else if(index == -3) "TOTP 验证器" else if(index == -1) "PostgreSQL" else "SSH").contains(q,true) ||
+        listOf("title","name","text","address","host","database","user","issuer","account").any { record.optString(it).contains(q,true) }
 }
 internal val projectOrder = compareByDescending<Project> { it.record.optDouble("modified",Double.NEGATIVE_INFINITY) }
     .thenBy(naturalOrder) { it.title }.thenBy { it.record.optString("id") }
@@ -59,7 +59,7 @@ internal fun workspaceUpdates(result:JSONObject, config:JSONObject):Map<String,S
     config.put("workspaceBaseline",baseline)
     config.put("attachments",result.getJSONArray("attachments"))
     config.put("pendingRemoval",result.getJSONArray("pendingRemoval"))
-    val updates = mutableMapOf(POSTGRES_ACCOUNT to result.getJSONArray("postgres").toString(),
+    val updates = mutableMapOf(AUTHENTICATOR_ACCOUNT to result.getJSONArray("authenticators").toString(),POSTGRES_ACCOUNT to result.getJSONArray("postgres").toString(),
         NOTES to result.getJSONArray("notes").toString(), GROUPS to result.getJSONArray("groups").toString(),
         "hosts.v1" to result.getJSONArray("hosts").toString())
     result.optJSONObject("localDeletions")?.let { updates[deletionAccount]=it.toString() }
@@ -70,6 +70,7 @@ internal class WorkspaceSync(private val read:(String)->String?,private val imag
     private fun receipts() = JSONObject(read(deletionAccount) ?: "{}")
     fun removeItem(account:String,item:JSONObject,remaining:JSONArray):Map<String,String> {
         val kind=when(account) {
+            AUTHENTICATOR_ACCOUNT -> "authenticator"
             NOTES -> "markdown"
             POSTGRES_ACCOUNT -> "postgres"
             "hosts.v1" -> "ssh"
@@ -83,6 +84,7 @@ internal class WorkspaceSync(private val read:(String)->String?,private val imag
         action.put("workspaceVersion",4)
         if(action.getString("op").endsWith("_test")) return call(action)
         val notes=JSONArray(read(NOTES) ?: "[]")
+        action.put("authenticators",JSONArray(read(AUTHENTICATOR_ACCOUNT) ?: "[]"))
         action.put("notes",notes).put("groups",JSONArray(read(GROUPS) ?: "[]"))
             .put("postgres",JSONArray(read(POSTGRES_ACCOUNT) ?: "[]"))
         saved?.optJSONObject("workspaceBaseline")?.let { action.put("workspaceBaseline",it) }

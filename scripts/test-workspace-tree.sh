@@ -7,7 +7,7 @@ trap 'rm -rf "$scratch_dir"' EXIT HUP INT TERM
 cargo build --release --locked
 src=macos/Sources/PocketSSH
 swiftc -O -whole-module-optimization -parse-as-library "$src/Localization.swift" "$src/LocalizationCatalog.swift" \
-    "$src/Core.swift" "$src/Vault.swift" "$src/PostgresProfile.swift" "$src/Attachments.swift" "$src/Notes.swift" \
+    "$src/Core.swift" "$src/Vault.swift" "$src/PostgresProfile.swift" "$src/AuthenticatorProfile.swift" "$src/Attachments.swift" "$src/Notes.swift" \
     "$src/WorkspaceTree.swift" scripts/tests/workspace-tree.swift target/release/libpocketssh_core.a \
     -framework Security -framework SystemConfiguration -lresolv -o "$scratch_dir/workspace-tests"
 "$scratch_dir/workspace-tests"

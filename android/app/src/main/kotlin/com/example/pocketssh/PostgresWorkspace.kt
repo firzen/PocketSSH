@@ -3,7 +3,6 @@ package com.example.pocketssh
 import android.app.Activity
 import android.app.AlertDialog
 import android.text.InputType
-import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.widget.*
 import org.json.JSONArray
@@ -229,18 +228,13 @@ internal class PostgresWorkspace(
         val auth = section(L("身份认证"))
         val user = activity.syncField(auth, L("用户名"), existing?.optString("user").orEmpty())
         val savedPassword = existing?.takeUnless { it.isNull("password") }?.optString("password").orEmpty()
-        val password = activity.syncField(auth, L("密码"), savedPassword, true)
-        password.isSaveEnabled = false
+        val password = activity.protectedKeyField(auth, L("密码"), savedPassword)
         fun check(parent: LinearLayout, title: String, initial: Boolean) = CheckBox(activity).apply {
             text = title
             textSize = 14f
             minHeight = dp(48)
             isChecked = initial
             parent.addView(this, LinearLayout.LayoutParams(-1, -2))
-        }
-        check(auth, L("显示密码"), false).setOnCheckedChangeListener { _, visible ->
-            password.transformationMethod = if (visible) null else PasswordTransformationMethod.getInstance()
-            password.setSelection(password.length())
         }
         val remember = check(auth, L("加密保存数据库密码"), existing == null || !existing.isNull("password"))
         val writable = check(auth, L("以读写模式连接"), false)

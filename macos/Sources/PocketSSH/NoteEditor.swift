@@ -3,13 +3,11 @@ import WebKit
 import UniformTypeIdentifiers
 
 enum NoteMode: String, CaseIterable {
-    case live, source, split, read
+    case live, source
     var title: String {
         switch self {
         case .live: return L("实时编辑")
         case .source: return L("源码")
-        case .split: return L("分栏")
-        case .read: return L("阅读")
         }
     }
 }
@@ -68,7 +66,7 @@ enum NoteMode: String, CaseIterable {
         self.book = book
         generation = book.generation[id]
         let preferred = NoteMode(rawValue:UserDefaults.standard.string(forKey:"noteMode") ?? "") ?? .live
-        mode = note.text.isEmpty && preferred == .read ? .live : preferred
+        mode = preferred
         page = bundle.url(forResource:"index",withExtension:"html",subdirectory:"Editor")
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(Images(book.attachments),forURLScheme:"attachment")
@@ -118,7 +116,7 @@ enum NoteMode: String, CaseIterable {
             if let text = value as? String { book.edit(id,text:text) }
         case "position":
             if let values = value as? [Double], values.count == 3 { book.positions[id] = values }
-        case "pickImage": if ready && mode != .read { chooseImage() }
+        case "pickImage": if ready { chooseImage() }
         case "image":
             if let encoded = value as? String,let data = Data(base64Encoded:encoded) { insertImage(data) }
             else { imageError = AttachmentStore.badImage.localizedDescription }
@@ -191,7 +189,7 @@ enum NoteMode: String, CaseIterable {
         }
     }
     func insertImage(_ data:Data) {
-        guard ready,mode != .read,generation == book.generation[id],book.item(id) != nil else { return }
+        guard ready,generation == book.generation[id],book.item(id) != nil else { return }
         do {
             _ = try AttachmentStore.imageType(data)
             let ref = try book.attachments.add(data)

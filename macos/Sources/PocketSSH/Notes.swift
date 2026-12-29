@@ -260,7 +260,7 @@ struct MarkdownNote: Identifiable, Codable, Equatable {
         try commit { if remove { $0.groups.remove(name) } else { $0.groups.insert(name) } }
     }
     // One vault commit for all project types. Open sessions keep their original connection.
-    func reorganize(_ source:String,to destination:String,hosts:[Host],profiles:[PostgresProfile]) throws {
+    func reorganize(_ source:String,to destination:String,hosts:[Host],profiles:[PostgresProfile],updates:[String:Data] = [:]) throws {
         guard loaded,source != destination,source != "未分组" else { throw CoreFailure(message:L("分组不可用")) }
         var next = archive
         next.groups.remove(source)
@@ -270,8 +270,8 @@ struct MarkdownNote: Identifiable, Codable, Equatable {
             // A folder rename is not an edit to each note's content.
             next.items[i].revision = UUID()
         }
-        try store(next,updates:["hosts.v1":try JSONEncoder().encode(hosts),
-                                PostgresProfile.vaultAccount:try JSONEncoder().encode(profiles)])
+        try store(next,updates:updates.merging(["hosts.v1":try JSONEncoder().encode(hosts),
+                                PostgresProfile.vaultAccount:try JSONEncoder().encode(profiles)]) { _,new in new })
         timer?.cancel()
         archive=next
         dirty=false

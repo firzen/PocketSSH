@@ -30,6 +30,7 @@ class MainActivity : Activity() {
     private fun core(request: JSONObject) = invokeCore(request)
     private fun request(op:String,id:Long=0) = JSONObject().put("op",op).put("id",id)
     private lateinit var oneDrive:OneDrive
+    private lateinit var authenticators:AuthenticatorWorkspace
     private lateinit var postgres:PostgresWorkspace
     private lateinit var zmodem:ZmodemTransfers
     private lateinit var vault:Vault
@@ -123,7 +124,8 @@ class MainActivity : Activity() {
             }
         }
         postgres = PostgresWorkspace(this,vault,syncer,::core,{ hosts },{ trusted },
-            { if (light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme }, { renderHosts();changed() }) { vaultReady && !syncBusy }
+            { if (light) R.style.PocketSSHLightTheme else R.style.PocketSSHTheme }, { refreshWorkspaceRows();changed() }) { vaultReady && !syncBusy }
+        authenticators = AuthenticatorWorkspace(this,vault,syncer,::core,{ refreshWorkspaceRows();changed() },{ available() })
         zmodem = ZmodemTransfers(this,{core(it)},{notice(it)})
         appLock = runCatching { AppLock(vault) }.getOrNull()
         locked = appLock?.enabled != false
@@ -255,7 +257,8 @@ class MainActivity : Activity() {
     }
     private fun showHosts() {
         hostPane.visibility=View.VISIBLE
-        renderHosts()
+        // Keep the existing ScrollView and search state when returning from a tab.
+        refreshWorkspaceRows()
         if(wide) resumePage() else {
             leavePage()
             selected=null
@@ -289,12 +292,14 @@ class MainActivity : Activity() {
         handler.postDelayed(deferredSync,1800)
     }
     private fun readWorkspace() {
+        authenticators.validateStored()
         val records=JSONArray(vault.read(NOTES) ?: "[]")
         val folders=JSONArray(vault.read(GROUPS) ?: "[]").strings()
         val keys=imageKeys(records)
         val previous=notes.records().associateBy { it.getString("id") }
         notes=records
         groups=folders
+        authenticators.refresh()
         // A cloud merge can replace a document while its tab is in the background.
         for(page in pages.items.toList()) {
             val editor=page.editor ?: continue
@@ -386,13 +391,15 @@ class MainActivity : Activity() {
             val ssh=move(hosts)
             val pg=move(JSONArray(vault.read(POSTGRES_ACCOUNT) ?: "[]"))
             val markdown=move(notes)
+            val auth=move(JSONArray(vault.read(AUTHENTICATOR_ACCOUNT) ?: "[]"))
             val folders=groups.toMutableSet()
             if(from!=null) folders.remove(from)
             if(to!=null) folders.add(to)
             vault.writeAll(mapOf(GROUPS to JSONArray(folders).toString(),"hosts.v1" to ssh.toString(),
-                POSTGRES_ACCOUNT to pg.toString(),NOTES to markdown.toString()))
+                POSTGRES_ACCOUNT to pg.toString(),AUTHENTICATOR_ACCOUNT to auth.toString(),NOTES to markdown.toString()))
             groups=folders;hosts=ssh;notes=markdown
-            renderHosts();changed()
+            authenticators.refresh()
+            refreshWorkspaceRows();changed()
         } catch(_:Exception) { notice(L("保存失败")) }
     }
     private fun folderDialog(from:String?=null) {
@@ -401,7 +408,7 @@ class MainActivity : Activity() {
             .setView(input).setNegativeButton(L("取消"),null).setPositiveButton(L("保存"),null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val name=input.text.toString().trim()
-            val taken=groups + (hosts.records()+postgres.connections()+notes.records()).map { it.folder() }
+            val taken=groups + (hosts.records()+postgres.connections()+notes.records()+authenticators.connections()).map { it.folder() }
             if(name.isBlank() || name=="未分组" || (name!=from && name in taken)) { input.error=L("请输入新的分组名称");return@setOnClickListener }
             if(name!=from) changeFolder(from,name)
             dialog.dismiss()
@@ -409,11 +416,12 @@ class MainActivity : Activity() {
     }
     private fun newConnection(group:String="") {
         val initial=group.takeUnless { it=="未分组" }.orEmpty()
-        AlertDialog.Builder(this).setTitle(L("新建项目")).setItems(arrayOf("SSH","PostgreSQL",L("Markdown 便签"),L("新建分组"))) { _, index ->
+        AlertDialog.Builder(this).setTitle(L("新建项目")).setItems(arrayOf("SSH","PostgreSQL",L("Markdown 便签"),L("验证器"),L("新建分组"))) { _, index ->
             when(index) {
                 0 -> connectDialog(null,null,initialGroup=initial)
                 1 -> postgres.edit(null,initial)
                 2 -> noteDetails(initial)
+                3 -> authenticators.edit(null,initial)
                 else -> folderDialog()
             }
         }.show()
@@ -434,9 +442,15 @@ class MainActivity : Activity() {
     private fun renderHosts() {
         hostPane.removeAllViews()
         fun currentProjects()=hosts.records().mapIndexed { i,h->Project(i,h) } +
-            postgres.connections().map { Project(-1,it) } + notes.records().map { Project(-2,it) }
+            postgres.connections().map { Project(-1,it) } + notes.records().map { Project(-2,it) } + authenticators.connections().map { Project(-3,it) }
         var projects=currentProjects()
-        fun currentFolders()=(groups + projects.map { it.folder }).sortedWith(folderOrder)
+        val categoryView=preferences.getBoolean("categoryView",false)
+        fun category(item:Project)=when(item.index) { -3 -> "验证器"; -2 -> "便签"; -1 -> "数据库"; else -> "SSH" }
+        val foldKey=if(categoryView) "workspace.collapsedCategories" else "workspace.collapsedGroups"
+        val viewCollapsed=preferences.getStringSet(foldKey,emptySet()).orEmpty().toMutableSet()
+        fun saveFolded() { preferences.edit().putStringSet(foldKey,viewCollapsed.toSet()).apply() }
+        fun currentFolders()=if(categoryView) listOf("SSH","数据库","便签","验证器").filter { key -> projects.any { category(it)==key } }
+            else (groups + projects.map { it.folder }).sortedWith(folderOrder)
         var folders=currentFolders()
         val directory=preferences.getBoolean("directory",true)
         fun action(title:String,text:String,run:(View)->Unit)=label(text,20f,secondary).apply {
@@ -448,13 +462,16 @@ class MainActivity : Activity() {
         header.addView(action(L("新建项目"),"＋") { newConnection() })
         header.addView(action(L("工作区选项"),"⋯") { anchor ->
             PopupMenu(this,anchor).apply {
-                for((flag,text) in listOf(true to L("目录模式"),false to L("详细模式"))) {
-                    menu.add(text).apply { isCheckable=true;isChecked=directory==flag;setOnMenuItemClickListener {
-                        preferences.edit().putBoolean("directory",flag).apply();renderHosts();true
+                menu.add(L("工作区显示详情")).apply { isCheckable=true;isChecked=!directory;setOnMenuItemClickListener {
+                    preferences.edit().putBoolean("directory",!directory).apply();renderHosts();true
+                } }
+                for((flag,text) in listOf(false to L("分组视图"),true to L("分类视图"))) {
+                    menu.add(text).apply { isCheckable=true;isChecked=categoryView==flag;setOnMenuItemClickListener {
+                        preferences.edit().putBoolean("categoryView",flag).apply();renderHosts();true
                     } }
                 }
-                menu.add(L("全部展开")).setOnMenuItemClickListener { collapsedGroups.clear();renderHosts();true }
-                menu.add(L("全部折叠")).setOnMenuItemClickListener { collapsedGroups.addAll(folders);renderHosts();true }
+                menu.add(L("全部展开")).setOnMenuItemClickListener { viewCollapsed.clear();saveFolded();renderHosts();true }
+                menu.add(L("全部折叠")).setOnMenuItemClickListener { viewCollapsed.addAll(folders);saveFolded();renderHosts();true }
                 if (!wide) {
                     val syncTitle = android.text.SpannableStringBuilder(L("同步"))
                     if (syncCaption.isNotBlank()) {
@@ -483,20 +500,20 @@ class MainActivity : Activity() {
         val searchCollapsed=mutableSetOf<String>()
         fun render(query:String) {
             list.removeAllViews()
-            val filtered=projects.filter { it.matches(query) }.groupBy { it.folder }
+            val filtered=projects.filter { it.matches(query) || (categoryView && L(category(it)).contains(query,true)) }.groupBy { if(categoryView) category(it) else it.folder }
             val visible=folders.filter { query.isBlank() || it.contains(query,true) || it in filtered }
             for(group in visible) {
                 val items=filtered[group].orEmpty()
-                val folded=if(query.isBlank()) collapsedGroups else searchCollapsed
+                val folded=if(query.isBlank()) viewCollapsed else searchCollapsed
                 val collapsed=group in folded
                 val heading=LinearLayout(this).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
-                val title=if(group=="未分组") L("未分组") else group
+                val title=if(categoryView || group=="未分组") L(group) else group
                 heading.addView(label((if(collapsed) "▸  " else "▾  ")+title+"  "+items.size,14f).apply {
                     setTypeface(null,Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
                 },LinearLayout.LayoutParams(0,-2,1f))
-                heading.setOnClickListener { if(!folded.add(group)) folded.remove(group);render(query) }
-                heading.addView(action(L("新建项目"),"＋") { newConnection(group) })
-                if(group!="未分组") heading.addView(action(L("分组操作"),"⋮") { anchor ->
+                heading.setOnClickListener { if(!folded.add(group)) folded.remove(group);saveFolded();render(query) }
+                heading.addView(action(L("新建项目"),"＋") { newConnection(if(categoryView) "" else group) })
+                if(!categoryView && group!="未分组") heading.addView(action(L("分组操作"),"⋮") { anchor ->
                     PopupMenu(this,anchor).apply {
                         menu.add(L("重命名分组")).setOnMenuItemClickListener { folderDialog(group);true }
                         menu.add(L("删除分组")).setOnMenuItemClickListener {
@@ -514,8 +531,8 @@ class MainActivity : Activity() {
                         gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(24),0,0,0);minimumHeight=dp(if(directory) 48 else 62)
                         isFocusable=true
                     }
-                    val icon=when(index) { -2->R.drawable.ic_note; -1->R.drawable.ic_database;else->R.drawable.ic_hosts }
-                    val tint=when(index) { -2->mint; -1->if(light) 0xff7959b5.toInt() else 0xffb49be4.toInt();else->if(light) 0xff3775bb.toInt() else 0xff82b9f1.toInt() }
+                    val icon=when(index) { -3->R.drawable.ic_authenticator; -2->R.drawable.ic_note; -1->R.drawable.ic_database;else->R.drawable.ic_hosts }
+                    val tint=when(index) { -3->mint; -2->mint; -1->if(light) 0xff7959b5.toInt() else 0xffb49be4.toInt();else->if(light) 0xff3775bb.toInt() else 0xff82b9f1.toInt() }
                     row.addView(ImageView(this).apply { setImageResource(icon);setColorFilter(tint) },
                         LinearLayout.LayoutParams(dp(20),dp(20)).apply { rightMargin=dp(9) })
                     val info=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
@@ -524,13 +541,14 @@ class MainActivity : Activity() {
                     }
                     info.addView(lineText(item.title,15f,primary))
                     val detail=when(index) {
+                        -3 -> "TOTP · "+host.optString("account")
                         -2 -> "Markdown · "+java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(((host.optDouble("modified",0.0)+978307200)*1000).toLong()))
                         -1 -> "PostgreSQL · "+host.optString("database")+" · "+host.optString("host")
                         else -> host.optString("user")+"@"+host.optString("address")+":"+host.optInt("port",22)
                     }
                     if (!directory) {
                         info.setPadding(0, dp(8), 0, dp(8))
-                        info.addView(lineText(detail, 12f, secondary).apply {
+                        info.addView(lineText(detail + (if(categoryView) " · " + (if(item.folder=="未分组") L("未分组") else item.folder) else ""), 12f, secondary).apply {
                             maxLines = 2
                             setPadding(0, dp(3), 0, 0)
                             setLineSpacing(dp(2).toFloat(), 1f)
@@ -547,6 +565,7 @@ class MainActivity : Activity() {
                         fun matches(page:Page):Boolean {
                             if(page.id!=id) return false
                             return when(index) {
+                                -3 -> page.icon==R.drawable.ic_authenticator
                                 -2 -> page.editor!=null
                                 -1 -> page.icon==R.drawable.ic_database
                                 else -> page.ssh?.let { !it.closed && !it.frame.optBoolean("ended") }==true
@@ -554,13 +573,14 @@ class MainActivity : Activity() {
                         }
                         return pages.current?.takeIf(::matches) ?: pages.items.lastOrNull(::matches)
                     }
-                    fun editItem() { when(index) { -2->noteDetails(group,host);-1->postgres.edit(host);else->connectDialog(host,index) } }
+                    fun editItem() { when(index) { -3->authenticators.edit(host);-2->noteDetails(item.folder,host);-1->postgres.edit(host);else->connectDialog(host,index) } }
                     row.addView(action(if(index == -2) L("编辑便签") else L("编辑连接…"),"⋮") { anchor ->
                         PopupMenu(this,anchor).apply {
                             if(index>=0 && existingPage()!=null) menu.add(L("新建 SSH 会话")).setOnMenuItemClickListener {
                                 openHost(host,index);true
                             }
                             menu.add(if(index == -2) L("编辑便签") else L("编辑连接…")).setOnMenuItemClickListener { editItem();true }
+                            if(index == -3) menu.add(L("删除")).setOnMenuItemClickListener { authenticators.delete(host);true }
                             if(index>=0) menu.add(L("删除")).setOnMenuItemClickListener {
                                 AlertDialog.Builder(this@MainActivity).setTitle(L("删除主机「{0}」？",item.title))
                                     .setNegativeButton(L("取消"),null).setPositiveButton(L("删除")) { _,_->
@@ -574,7 +594,7 @@ class MainActivity : Activity() {
                                                     val next=JSONArray(retained)
                                                     vault.writeAll(syncer.removeItem("hosts.v1",host,next))
                                                     hosts=next
-                                                    renderHosts();changed()
+                                                    refreshWorkspaceRows();changed()
                                                 }
                                             }
                                         }.onFailure { notice(L("保存失败")) }
@@ -592,6 +612,7 @@ class MainActivity : Activity() {
                         val existing=existingPage()
                         when {
                             existing!=null -> showPage(existing)
+                            index == -3 -> authenticators.open(host)
                             index == -2 -> openNote(host)
                             index == -1 -> postgres.open(host,row)
                             else -> openHost(host,index)
@@ -698,53 +719,17 @@ class MainActivity : Activity() {
         (port.parent as View).layoutParams=LinearLayout.LayoutParams(dp(80),-2)
         val group=compactField(form,L("分组"),existing?.optString("group","")?.takeUnless { it=="未分组" } ?: initialGroup)
         val keyMode=CheckBox(this).apply { text=L("使用 SSH 私钥");isChecked=!credential?.optString("pem").isNullOrEmpty() };form.addView(keyMode)
-        val password=compactField(form,L("SSH 密码"),credential?.optString("password") ?: "",true)
-        var passwordVisible=false
-        lateinit var revealPassword:Button
-        fun setPasswordVisible(visible:Boolean) {
-            val start=password.selectionStart;val end=password.selectionEnd
-            passwordVisible=visible
-            password.transformationMethod=if(visible) null else android.text.method.PasswordTransformationMethod.getInstance()
-            if(start>=0 && end>=0) password.setSelection(start,end)
-            revealPassword.text=L(if(visible) "隐藏密码" else "显示 SSH 密码")
-            revealPassword.contentDescription=L(if(visible) "隐藏 SSH 密码" else "显示 SSH 密码")
-        }
-        revealPassword=button(L("显示 SSH 密码")) {
-            if(passwordVisible) {setPasswordVisible(false);return@button}
-            val saved=try {vault.unifiedPassword()} catch(_:Exception) {notice(L("无法读取全局加密密码"));return@button}
-            if(saved.isEmpty()) {setPasswordVisible(true);return@button}
-            val (verification,verificationScroll)=form()
-            verification.addView(label(L("输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。"),12f,secondary))
-            val candidate=field(verification,L("统一加密密码"),secret=true)
-            val verificationDialog=AlertDialog.Builder(this).setTitle(L("验证统一加密密码")).setView(verificationScroll)
-                .setNegativeButton(L("取消"),null).setPositiveButton(L("验证并显示"),null).create()
-            verificationDialog.setOnDismissListener {candidate.text.clear()}
-            verificationDialog.setOnShowListener {verificationDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                if(candidate.text.toString()==saved) {setPasswordVisible(true);verificationDialog.dismiss()}
-                else candidate.error=L("加密密码验证失败，SSH 密码保持隐藏")
-            }}
-            verificationDialog.show()
-        }
-        val passwordGroup=password.parent as LinearLayout
-        val passwordCaption=passwordGroup.getChildAt(0)
-        passwordGroup.removeView(passwordCaption)
-        val passwordHeader=LinearLayout(this).apply {orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL}
-        passwordHeader.addView(passwordCaption,LinearLayout.LayoutParams(0,-2,1f))
-        revealPassword.layoutParams=LinearLayout.LayoutParams(-2,dp(48))
-        revealPassword.setPadding(dp(8),0,dp(8),0)
-        revealPassword.background=null
-        passwordHeader.addView(revealPassword)
-        passwordGroup.addView(passwordHeader,0)
-        val pem=compactField(form,L("私钥内容（粘贴）"),credential?.optString("pem") ?: "",false,true)
+        val password = protectedKeyField(form, L("SSH 密码"), credential?.optString("password").orEmpty())
+        val pem = protectedKeyField(form, L("私钥内容（粘贴）"), credential?.optString("pem").orEmpty(), multiline = true)
         val importKey=button(L("导入私钥文件")) {
             keyImportTarget=pem
             startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(android.content.Intent.CATEGORY_OPENABLE);type="*/*"
             },41)
         };form.addView(importKey)
-        val passphrase=compactField(form,L("私钥口令（可留空）"),credential?.optString("passphrase") ?: "",true)
+        val passphrase = protectedKeyField(form, L("私钥口令（可留空）"), credential?.optString("passphrase").orEmpty())
         fun authMode() { (password.parent as View).visibility=if(keyMode.isChecked) android.view.View.GONE else android.view.View.VISIBLE;(pem.parent as View).visibility=if(keyMode.isChecked) android.view.View.VISIBLE else android.view.View.GONE;(passphrase.parent as View).visibility=(pem.parent as View).visibility;importKey.visibility=(pem.parent as View).visibility }
-        keyMode.setOnCheckedChangeListener { _,_->setPasswordVisible(false);authMode() };authMode()
+        keyMode.setOnCheckedChangeListener { _,_->concealKey();authMode() };authMode()
         val save=CheckBox(this).apply { text=L("保存主机");isChecked=true };form.addView(save)
         val remember=CheckBox(this).apply { text=L("在系统安全存储中记住凭据");isChecked=existing==null || credential!=null };form.addView(remember)
         remember.isEnabled=save.isChecked
@@ -784,7 +769,7 @@ class MainActivity : Activity() {
                     }
                     saveHosts(next);changed()
                 }
-                renderHosts()
+                refreshWorkspaceRows()
                 if(button!==saveOnly) startSession(host,secret,replacing)
                 dialog.dismiss()
             } catch(e:Exception) { notice(e.message ?: L("连接失败")) }
@@ -824,6 +809,15 @@ class MainActivity : Activity() {
         }
         connectDialog(if(index==null) session.host else hosts.getJSONObject(index),index,session)
     }
+    internal fun openAuthenticatorPage(profile:JSONObject,view:View,close:()->Unit) {
+        pages.items.firstOrNull { it.view===view }?.let {showPage(it);return}
+        showPage(Page(profile.getString("id"),profile.getString("name"),R.drawable.ic_authenticator,view,
+            close={close();removePage(view)}))
+    }
+    internal fun updateAuthenticatorPage(view:View,name:String) {
+        pages.items.firstOrNull { it.view===view }?.let { it.title=name };rebuildTabs()
+    }
+
     internal fun openDatabasePage(profile:JSONObject, view:View, close:()->Unit) {
         val name=profile.optString("name").ifBlank { profile.optString("database") }
         showPage(Page(profile.optString("id"),name,R.drawable.ic_database,view,close=close))
@@ -1365,6 +1359,14 @@ class MainActivity : Activity() {
         }
         lateinit var dialog:android.app.Dialog
         fun reload() { buildWorkspace();appearanceDialog() }
+        body.addView(CheckBox(this).apply {
+            text=L("工作区显示详情");setTextColor(primary)
+            isChecked=!preferences.getBoolean("directory",true)
+            setOnCheckedChangeListener { _,checked -> preferences.edit().putBoolean("directory",!checked).apply();buildWorkspace() }
+        })
+        options(L("工作区视图"),listOf(L("分组视图"),L("分类视图")),if(preferences.getBoolean("categoryView",false)) 1 else 0) {
+            preferences.edit().putBoolean("categoryView",it==1).apply();reload()
+        }
         body.addView(label(L("配色"),13f,secondary))
         val themes=LinearLayout(this)
         listOf(true,false).forEach { bright ->
@@ -1451,8 +1453,8 @@ class MainActivity : Activity() {
         form.addView(label(L("更改即时生效，仅保存在本机。"),12f,secondary));refresh(false)
         settingsPage(L("终端"),ScrollView(this).apply { addView(form) }) {settingsDialog()}
     }
-    internal fun syncField(parent:LinearLayout,title:String,value:String,masked:Boolean=false):EditText {
-        val edit=field(parent,title,value,masked).apply { id=View.generateViewId(); hint=null }
+    internal fun syncField(parent:LinearLayout,title:String,value:String,masked:Boolean=false,multiline:Boolean=false):EditText {
+        val edit=field(parent,title,value,masked,multiline).apply { id=View.generateViewId(); hint=null }
         val group=edit.parent as LinearLayout
         (group.getChildAt(0) as TextView).apply {
             labelFor=edit.id
@@ -1465,9 +1467,10 @@ class MainActivity : Activity() {
         edit.background=surface(chromeBackground,8);edit.minHeight=dp(44)
         return edit
     }
-    private var hideSyncKey: Runnable? = null
+    private var hideProtectedKey: Runnable? = null
+    internal fun concealKey() { hideProtectedKey?.run() }
 
-    private fun verifySyncKey(title: String, copy: Boolean, authorized: () -> Unit) {
+    private fun verifyKeyAccess(title: String, copy: Boolean, authorized: () -> Unit) {
         val (body, scroll) = form()
         body.addView(label(if (copy) L("验证后将 {0} 复制到剪贴板。", title)
             else L("验证后显示 {0}，30 秒后自动隐藏。", title), 13f, secondary))
@@ -1503,8 +1506,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun syncKeyField(parent: LinearLayout, title: String, initial: String): EditText {
-        val edit = syncField(parent, title, initial, true).apply {
+    internal fun protectedKeyField(parent: LinearLayout, title: String, initial: String, multiline: Boolean = false): EditText {
+        val edit = syncField(parent, title, initial, true, multiline).apply {
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
@@ -1523,7 +1526,8 @@ class MainActivity : Activity() {
             contentDescription = description
             setColorFilter(secondary)
             setPadding(0, 0, 0, 0)
-            row.addView(this, LinearLayout.LayoutParams(dp(44), dp(44)))
+            scaleType = ImageView.ScaleType.CENTER
+            row.addView(this, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         val eye = icon(R.drawable.ic_eye, L("显示 {0}", title))
         val copy = icon(R.drawable.ic_copy, L("复制 {0}", title))
@@ -1533,7 +1537,7 @@ class MainActivity : Activity() {
             val start = edit.selectionStart
             val end = edit.selectionEnd
             edit.setHorizontallyScrolling(!visible)
-            edit.maxLines = if (visible) 4 else 1
+            edit.maxLines = if (multiline) 5 else if (visible) 4 else 1
             edit.transformationMethod = if (visible) null else android.text.method.PasswordTransformationMethod.getInstance()
             if (start >= 0 && end >= 0) edit.setSelection(start, end)
             eye.setImageResource(if (visible) R.drawable.ic_eye_off else R.drawable.ic_eye)
@@ -1543,17 +1547,21 @@ class MainActivity : Activity() {
             override fun run() {
                 handler.removeCallbacks(this)
                 display(false)
-                if (hideSyncKey === this) hideSyncKey = null
+                if (hideProtectedKey === this) hideProtectedKey = null
             }
         }
+        edit.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view:View) {}
+            override fun onViewDetachedFromWindow(view:View) { hide.run() }
+        })
         eye.setOnClickListener {
             if (revealed) hide.run()
             else if (edit.text.isNotEmpty()) {
-                hideSyncKey?.run()
-                verifySyncKey(title, false) {
+                hideProtectedKey?.run()
+                verifyKeyAccess(title, false) {
                     if (edit.isShown) {
                         display(true)
-                        hideSyncKey = hide
+                        hideProtectedKey = hide
                         handler.postDelayed(hide, 30_000)
                     }
                 }
@@ -1568,7 +1576,7 @@ class MainActivity : Activity() {
                     if (android.os.Build.VERSION.SDK_INT < 33) notice(L("已复制"))
                 } catch (_: Exception) { notice(L("复制失败")) }
             }
-            if (revealed) copyValue() else verifySyncKey(title, true, ::copyValue)
+            if (revealed) copyValue() else verifyKeyAccess(title, true, ::copyValue)
         }
         return edit
     }
@@ -1648,7 +1656,7 @@ class MainActivity : Activity() {
         val connected=try {oneDrive.connected()} catch(_:Exception) {false}
         val driveAction=oneDrivePane(drive,body,dialog,connected,::validatedPassword)
         fun select(useDrive:Boolean) {
-            hideSyncKey?.run()
+            hideProtectedKey?.run()
             drive.visibility=if(useDrive) View.VISIBLE else View.GONE
             s3.visibility=if(useDrive) View.GONE else View.VISIBLE
             for(i in 0 until tabs.childCount) {
@@ -1671,7 +1679,7 @@ class MainActivity : Activity() {
         }
         select((preferred ?: runCatching { vault.read("sync-provider.v1") }.getOrNull())=="onedrive")
         dialog.setOnDismissListener {
-            hideSyncKey?.run()
+            hideProtectedKey?.run()
             password.text.clear();confirm.text.clear()
             fun clearInputs(view:View) {
                 if(view is EditText) view.text.clear()
@@ -1761,8 +1769,8 @@ class MainActivity : Activity() {
         endpoint.hint=L("包含 Bucket 的 HTTPS 地址")
         val region=syncField(form,"Region",config.optString("region"))
         val prefix=syncField(form,L("目录前缀"),config.optString("prefix","PocketSSH"))
-        val access=syncKeyField(form,"Access Key",config.optString("accessKey"))
-        val secret=syncKeyField(form,"Secret Key",config.optString("secretKey"))
+        val access=protectedKeyField(form,"Access Key",config.optString("accessKey"))
+        val secret=protectedKeyField(form,"Secret Key",config.optString("secretKey"))
         val advanced=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         val expandAdvanced=syncDisclosure(form,L("高级设置"),advanced)
         val bucket=syncField(advanced,"Bucket",config.optString("bucket"))
@@ -1828,6 +1836,7 @@ class MainActivity : Activity() {
     }
     private fun receiveResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         if(requestCode==82) { if(resultCode==RESULT_OK) data?.data?.let { imageRecipient?.importImage(it) };imageRecipient=null;return }
+        if(authenticators.result(requestCode,resultCode,data)) return
         if(postgres.exportResult(requestCode,resultCode,data)) return
         if(zmodem.result(requestCode,resultCode,data)) return
         if(requestCode!=41 || resultCode!=RESULT_OK) return
@@ -1944,6 +1953,11 @@ class MainActivity : Activity() {
             .setNegativeButton(L("取消退出"),null).setPositiveButton(L("仍然退出")) { _,_->exitReady=true;finish() }.show()
         else notice(message)
     }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode==84 && !locked && !destroyed) authenticators.cameraPermissionResult()
+    }
+
     override fun onResume() {
         super.onResume()
         if (locked) {
@@ -1983,7 +1997,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        hideSyncKey?.run()
+        authenticators.pauseScanner()
+        hideProtectedKey?.run()
         editors.forEach { it.save() }
         super.onPause()
     }
@@ -1993,6 +2008,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(deferredSync);editors.forEach { it.dispose() }
         hideQuitProgress()
         zmodem.destroy()
+        authenticators.destroy()
         postgres.destroy()
         destroyed=true;handler.removeCallbacksAndMessages(null)
         for(session in sessions) try { core(request("close",session.handle)) } catch(_:Exception) {}

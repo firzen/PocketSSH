@@ -14,6 +14,7 @@ struct SidebarProjectRow<Status:View>:View {
     var match:String? = nil
     @ViewBuilder let status:() -> Status
     @ObservedObject private var prefs = AppPreferences.shared
+    @AppStorage("workspace.categoryView") private var categoryView = false
     @State private var hovered = false
 
     private var symbol:String {
@@ -21,6 +22,7 @@ struct SidebarProjectRow<Status:View>:View {
         case .ssh: "server.rack"
         case .postgres: "cylinder"
         case .note: "note.text"
+        case .authenticator: "number.circle"
         }
     }
     private var color:Color {
@@ -28,12 +30,14 @@ struct SidebarProjectRow<Status:View>:View {
         case .ssh: Chrome.ssh
         case .postgres: Chrome.database
         case .note: Chrome.mint
+        case .authenticator: Chrome.mint
         }
     }
     private var detail:String {
         switch item {
         case .ssh(let host): return "\(host.user)@\(host.address):\(host.port)"
         case .postgres(let p): return "PostgreSQL · \(p.database) · \(p.host):\(p.port)"
+        case .authenticator(let a): return "TOTP · " + a.account
         case .note(let n): return "Markdown · " + n.modified.formatted(date:.abbreviated,time:.shortened)
         }
     }
@@ -45,7 +49,7 @@ struct SidebarProjectRow<Status:View>:View {
                 Text(item.name).font(.system(size:13+prefs.interfaceSize,weight:selected ? .semibold : .regular))
                     .lineLimit(1)
                 if !directory {
-                    Text(match ?? detail).font(.system(size:11+prefs.interfaceSize))
+                    Text((match ?? detail) + (categoryView ? " · " + (item.group == "未分组" ? L("未分组") : item.group) : "")).font(.system(size:11+prefs.interfaceSize))
                         .foregroundStyle(Chrome.secondary).lineLimit(1).truncationMode(match == nil ? .middle : .tail)
                 }
             }
@@ -70,6 +74,7 @@ struct SidebarProjectRow<Status:View>:View {
 
 struct SidebarFolder<Add:View,Actions:View>:View {
     let name:String
+    var category:Bool = false
     let count:Int
     let collapsed:Bool
     let selected:Bool
@@ -79,7 +84,7 @@ struct SidebarFolder<Add:View,Actions:View>:View {
     @ViewBuilder let actions:() -> Actions
     @ObservedObject private var prefs = AppPreferences.shared
     @State private var hovered=false
-    private var title:String { name == "未分组" ? L("未分组") : name }
+    private var title:String { category || name == "未分组" ? L(name) : name }
     var body:some View {
         HStack(spacing:0) {
             Button(action:toggle) {

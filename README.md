@@ -14,9 +14,15 @@
 
 ![PocketSSH for macOS and Android — check uptime over SSH, query orders in PostgreSQL, follow a Markdown checklist and generate TOTP codes](docs/pocketssh-banner.png)
 
-> **Development preview** · The TOTP authenticator shown here is still in development.
+## Your data, your keys
 
-PocketSSH keeps the tools you use to run a service together. Group items by service, customer or environment, then open each in its own tab. Your data stays on your device unless you turn on sync with your own S3 bucket, Cloudflare R2 bucket or OneDrive account.
+PocketSSH puts you in control of your data. Our goal is to let you view every saved key whenever you have your workspace data and encryption password, so you can reuse your keys when switching devices or moving to another service.
+
+Your data stays on your device by default. You decide whether to sync and where to store it. You can use your own S3 bucket, Cloudflare R2 bucket or OneDrive account.
+
+> **Before adding a TOTP account**, upgrade every syncing device to [0.8.0](https://github.com/firzen/PocketSSH/releases/tag/v0.8.0) or later. Older clients cannot open a workspace containing authenticator entries.
+
+PocketSSH keeps the tools you use to run a service together. Group items by service, customer or environment, then open each in its own tab.
 
 For example, a **Production** group might contain four items you use during an incident.
 
@@ -104,8 +110,6 @@ Keep runbooks, queries and troubleshooting notes beside the connections they des
 | --- | --- |
 | **Live** | Format text, edit tables, check off tasks and insert images. |
 | **Source** | Control exact Markdown syntax and spacing. Live edits can normalize formatting. |
-| **Split** | Compare source and preview side by side. Android requires at least 420 dp of editor width. |
-| **Read** | Follow instructions without editing the note. |
 
 On macOS, paste a screenshot, drop an image or choose **Insert image**. On Android, use **Insert → Insert image**. Open synced images while online to cache them for offline use.
 
@@ -203,6 +207,7 @@ sh scripts/test-localization.sh
 
 # Native macOS regressions using test windows and temporary data
 scripts/test-workspace-tree.sh
+scripts/test-authenticator.sh
 scripts/test-notes.sh
 scripts/test-local-vault.sh
 scripts/test-auto-sync.sh

@@ -182,3 +182,11 @@ Android 终端默认内置 Noto Sans Mono CJK SC 的 Regular、Bold 原始字体
 - 本地验证包含旧资料迁移、无差异只读、修改与删除、错误密码、并发重试、冲突耗尽保留云端，以及两种传输的条件头。真实云端条件写入兼容性与网络耗时仍需实测；不声称所有 S3 兼容服务都已验证。
 
 协议参考：https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html 、https://developers.cloudflare.com/r2/api/s3/api/ 、https://learn.microsoft.com/en-us/graph/api/resources/driveitem 。
+
+## Authenticator implementation
+
+- Shared operations: `authenticator_import`, `authenticator_validate`, `authenticator_code`. TOTP uses RFC 6238 HMAC and dynamic truncation through RustCrypto `hmac`, `sha1` and `sha2`; Base32 uses `data-encoding`.
+- Workspace type: `authenticator`, version 1. Common ID, name and group stay on the item. `issuer`, `account`, `secret`, `algorithm`, `digits`, `period` stay in the existing JSON `data`. Native collections use encrypted `authenticators.v1` entries. No SQL schema changes.
+- The index declares the authenticator type only when present, preserving existing type declarations for workspaces without authenticators. Older readers reject new type declarations before changing cloud data. V4 index encryption and existing merge/deletion receipts are reused.
+- macOS QR decoding uses Vision. Android bundles ZXing Android Embedded 4.3.0 (Apache-2.0) for in-app camera capture and ZXing image decoding, with no external scanner or network decoder. The camera feature is optional for devices without a camera.
+- Checks: `cargo test --locked -p pocketssh-core --lib`, `scripts/test-authenticator.sh`, `scripts/test-auto-sync.sh`, and Android `:app:testDebugUnitTest`. QR tests create random, test-only material in memory. Device camera, OS permission prompts and real provider synchronization require device verification.

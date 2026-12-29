@@ -2,8 +2,8 @@ import Foundation
 import CryptoKit
 
 private func response(_ request:[String:Any]) throws -> [String:Any] {
-    try check(request["workspaceVersion"] as? Int == 4 && request["notes"] != nil && request["groups"] != nil,"Missing workspace collections")
-    return ["hosts":request["hosts"]!, "postgres":request["postgres"]!, "notes":request["notes"]!, "groups":request["groups"]!,
+    try check(request["workspaceVersion"] as? Int == 4 && request["authenticators"] != nil && request["notes"] != nil && request["groups"] != nil,"Missing workspace collections")
+    return ["hosts":request["hosts"]!, "postgres":request["postgres"]!, "authenticators":request["authenticators"]!, "notes":request["notes"]!, "groups":request["groups"]!,
             "workspaceBaseline":["items":[String:String](),"groups":request["groups"]!] as [String:Any]]
 }
 
@@ -19,6 +19,11 @@ private func check(_ condition: Bool, _ message: String) throws {
         try vault.initialize(password:password,remember:false,initial:[:])
         let profile = PostgresProfile(name:"test",group:"dev",host:"192.0.2.1",user:"reader",database:"postgres")
         try vault.save(JSONEncoder().encode([profile]),account:PostgresProfile.vaultAccount)
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+        let secret = String((0..<32).map { _ in alphabet.randomElement()! })
+        var authenticator = try AuthenticatorProfile.imported("otpauth://totp/Example:alice?secret=\(secret)&issuer=Example")
+        authenticator.group = "dev"
+        try vault.save(JSONEncoder().encode([authenticator]),account:AuthenticatorProfile.vaultAccount)
         let book = NoteBook(vault:vault)
         book.load()
         let removed = MarkdownNote(title:"ordinary",group:"dev",text:"old version")
@@ -43,6 +48,7 @@ private func check(_ condition: Bool, _ message: String) throws {
             lastEndpoint = (request["config"] as? [String:Any])?["endpoint"] as? String ?? ""
             if fail { throw CoreFailure(message:"simulated offline") }
             if request["op"] as? String == "s3_test" { return [:] }
+            try check((request["authenticators"] as? [[String:Any]])?.first?["id"] as? String == authenticator.id.uuidString,"Sync omitted authenticator")
             let deletions = request["workspaceDeletions"] as? [String:[String]]
             try check(deletions?[deletedID] == saved[deletedID],"S3 omitted deletions observed in another target")
             try check((request["notes"] as? [[String:Any]])?.first?["text"] as? String == "# Test","Workspace omitted note")
@@ -111,6 +117,7 @@ private func check(_ condition: Bool, _ message: String) throws {
             if op=="onedrive_auth_refresh" {return ["access_token":UUID().uuidString,"refresh_token":UUID().uuidString,"expires_at":Date().timeIntervalSince1970+3600]}
             if driveFail {throw CoreFailure(message:"simulated offline")}
             if op == "onedrive_test" { return [:] }
+            try check((request["authenticators"] as? [[String:Any]])?.first?["id"] as? String == authenticator.id.uuidString,"Sync omitted authenticator")
             let deletions = request["workspaceDeletions"] as? [String:[String]]
             try check(deletions?[deletedID] == saved[deletedID],"OneDrive omitted deletions observed in another target")
             driveBaseline=request["workspaceBaseline"] != nil

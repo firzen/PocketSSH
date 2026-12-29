@@ -25,8 +25,8 @@ const lowlight={...languages,
 }
 const approved=new Set()
 let source,rich,mode,labels,phrases,text,original,initialDoc,previewText
-let positionTimer,renderTimer,scrollLock,refreshTable,search,tools
-const active=()=>mode==="live"||mode==="read"?rich:source
+let positionTimer,refreshTable,search,tools
+const active=()=>mode==="live"?rich:source
 const label=id=>labels[id]||id
 function snapshot(){
   return {text,position:[Math.max(0,active().state.selection.head-1),pane.scrollTop,article.scrollTop]}
@@ -34,13 +34,6 @@ function snapshot(){
 function remember(){
   clearTimeout(positionTimer)
   positionTimer=setTimeout(()=>send("position",snapshot().position),100)
-}
-function syncScroll(a,b){
-  remember()
-  if(mode!=="split"||scrollLock===a)return
-  scrollLock=b
-  b.scrollTop=a.scrollTop/Math.max(1,a.scrollHeight-a.clientHeight)*(b.scrollHeight-b.clientHeight)
-  requestAnimationFrame(()=>scrollLock=null)
 }
 const Picture=Image.extend({
   addNodeView(){
@@ -114,7 +107,6 @@ function load(editor,json,pos=0){
   editor.view.updateState(EditorState.create({doc,selection,plugins:editor.state.plugins}))
 }
 function render(){
-  clearTimeout(renderTimer)
   if(previewText===text)return
   const y=article.scrollTop
   try {
@@ -132,16 +124,12 @@ function render(){
   article.scrollTop=y
 }
 function changed({editor}){
-  if(editor!==active()||mode==="read")return
+  if(editor!==active())return
   const next=editor===source?editor.state.doc.textContent:
     editor.state.doc.eq(initialDoc)?original:editor.getMarkdown()
   if(editor===rich)previewText=next
   if(next===text)return
   text=next;send("edit",text)
-  if(mode==="split"){
-    clearTimeout(renderTimer)
-    renderTimer=setTimeout(render,120)
-  }
 }
 function configure(o){
   document.documentElement.classList.toggle("light",o.light)
@@ -150,20 +138,19 @@ function configure(o){
   labels=o.labels;phrases=o.phrases
   if(mode===o.mode)return
   const old=mode
-  mode=o.mode;document.body.dataset.mode=mode
+  mode=o.mode==="source"?"source":"live";document.body.dataset.mode=mode
   search.close();tools.close();tools.refresh()
-  if(mode==="source"||mode==="split"){
+  if(mode==="source"){
     if(source.state.doc.textContent!==text)load(source,sourceDoc(text),source.state.selection.head-1)
   }
   rich.setEditable(mode==="live",false)
   if(mode!=="source")render()
   refreshTable()
-  if(old&&mode!=="read")active().view.focus()
+  if(old)active().view.focus()
 }
 function command(id,options){
   const editor=active()
   if(id==="find"){search.open(phrases);return}
-  if(mode==="read")return
   if(id==="pickImage"){send("pickImage",true);return}
   if(id==="save"){send("save",true);return}
   if(id==="undo"||id==="redo"){editor.commands[id]();editor.view.focus();return}
@@ -194,7 +181,6 @@ function importImages(event,transfer){
   const files=Array.from(transfer?.files||[]).filter(f=>f.type.startsWith("image/"))
   if(!files.length)return false
   event.preventDefault();event.stopImmediatePropagation()
-  if(mode==="read")return true
   if(event.type==="drop"){
     const anchor=active().view.posAtCoords({left:event.clientX,top:event.clientY})
     if(anchor)active().commands.setTextSelection(anchor.pos)
@@ -217,7 +203,7 @@ document.addEventListener("drop",e=>{
 },true)
 document.addEventListener("paste",e=>{
   const data=e.clipboardData,ed=active()
-  if(!ed||mode==="read"||!ed.view.dom.contains(e.target)||!data)return
+  if(!ed||!ed.view.dom.contains(e.target)||!data)return
   const plain=data.getData("text/plain")
   if((!data.types.includes("text/html")||!plain.trim())&&importImages(e,data))return
   e.preventDefault();e.stopImmediatePropagation()
@@ -272,12 +258,12 @@ window.notes={
     configure(o)
     const ed=active()
     if(o.position[0])ed.commands.setTextSelection(Math.min(ed.state.doc.content.size-1,o.position[0]+1))
-    pane.onscroll=()=>syncScroll(pane,article)
-    article.onscroll=()=>syncScroll(article,pane)
+    pane.onscroll=()=>remember()
+    article.onscroll=()=>remember()
     requestAnimationFrame(()=>{pane.scrollTop=o.position[1];article.scrollTop=o.position[2]})
   },
   image(id){
-    if(mode==="read"||!/^[a-f0-9]{64}$/.test(id))return
+    if(!/^[a-f0-9]{64}$/.test(id))return
     const src="attachment://"+id
     if(active()===source)replace(source,"!["+labels.image+"]("+src+")\n")
     else rich.chain().focus().setImage({src,alt:labels.image}).run()
@@ -286,9 +272,6 @@ window.notes={
     if(!document.querySelector("#search").hidden){search.close();return true}
     return tools.back()
   },
-  configure,command,focus:()=>mode==="read"?article.focus():active().view.focus(),snapshot
+  configure,command,focus:()=>active().view.focus(),snapshot
 }
-const divider=document.querySelector("#divider")
-divider.onpointerdown=e=>divider.setPointerCapture(e.pointerId)
-divider.onpointermove=e=>{if(divider.hasPointerCapture(e.pointerId))document.documentElement.style.setProperty("--split",Math.max(25,Math.min(75,e.clientX/innerWidth*100))+"%")}
 send("ready",true)

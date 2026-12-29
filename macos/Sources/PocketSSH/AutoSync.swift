@@ -38,10 +38,14 @@ import CryptoKit
         if waiting { return "clock" }
         return revision > 0 ? "checkmark.circle" : "arrow.triangle.2.circlepath"
     }
-    func retry() {
+    var canSyncNow: Bool { configured && vault.password != nil && !busy }
+
+    func retry() { retry(reason: "重试") }
+
+    func retry(reason: String) {
         pending?.cancel()
         pending=nil
-        Task { do { try await automatic(reason:"重试") }
+        Task { do { try await automatic(reason:reason) }
                catch { failed=true; status=error.localizedDescription } }
     }
     func disconnected() {
@@ -69,6 +73,7 @@ import CryptoKit
         guard book.save() else { throw CoreFailure(message:book.error) }
         let hosts = try vault.read("hosts.v1").map { try JSONDecoder().decode([Host].self,from:$0) } ?? []
         let profiles = try vault.read(PostgresProfile.vaultAccount).map(PostgresProfile.decode) ?? []
+        let authenticators = try vault.read(AuthenticatorProfile.vaultAccount).map(AuthenticatorProfile.decode) ?? []
         book.beginTransfer()
         defer { book.endTransfer() }
         let sent = book.notes
@@ -80,6 +85,7 @@ import CryptoKit
         var request = input
         request["hosts"] = hosts.map(\.json)
         request["postgres"] = try JSONSerialization.jsonObject(with:JSONEncoder().encode(profiles))
+        request["authenticators"] = try JSONSerialization.jsonObject(with:JSONEncoder().encode(authenticators))
         let storage = book.attachments
         let blobsAccount = account+".attachments"
         let known = try vault.read(blobsAccount).map { try JSONDecoder().decode(Set<String>.self,from:$0) } ?? []
@@ -145,7 +151,11 @@ import CryptoKit
         let mergedNotes = try JSONDecoder().decode([MarkdownNote].self,from:JSONSerialization.data(withJSONObject:notes))
         let pgData = try JSONSerialization.data(withJSONObject:postgres,options:.sortedKeys)
         _ = try PostgresProfile.decode(pgData)
+        guard let auth = result["authenticators"] as? [[String:Any]] else { throw CoreFailure(message:L("验证器资料无效")) }
+        let authData = try JSONSerialization.data(withJSONObject:auth,options:.sortedKeys)
+        _ = try AuthenticatorProfile.decode(authData)
         var updates = settings
+        updates[AuthenticatorProfile.vaultAccount] = authData
         if let confirmed = result["confirmedDeletions"] as? [String:String] {
             var receipts = try vault.deletionReceipts()
             for (id,revision) in confirmed where receipts[id]?.contains(revision) != true {

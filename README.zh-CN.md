@@ -14,9 +14,15 @@
 
 ![PocketSSH 功能示意图：通过 SSH 查看运行时间，在 PostgreSQL 查询订单，用 Markdown 核对任务，生成 TOTP 动态验证码](docs/pocketssh-banner.png)
 
-> **开发预览** · 图中展示的 TOTP 验证器仍在开发中。
+## 你的数据和密钥，由你掌控
 
-PocketSSH 把日常运维用到的工具放在一起。你可以按服务、客户或环境分组，在不同标签页中打开同一组的项目。数据默认保存在本机。开启同步后，你可以用自己的 S3 存储桶、Cloudflare R2 存储桶或 OneDrive 账号在设备间同步资料。
+PocketSSH 的核心理念是把数据的控制权完整地交还给你。我们的目标是让你凭工作区数据和加密密码，随时查看自己保存的每一把密钥。换设备或迁移服务时，你也可以继续使用这些密钥。
+
+数据默认保存在本机。是否同步、同步到哪里，都由你决定。你可以使用自己的 S3 存储桶、Cloudflare R2 存储桶或 OneDrive 账号。
+
+> **添加验证器前**，请将所有同步设备升级到 [0.8.0](https://github.com/firzen/PocketSSH/releases/tag/v0.8.0) 或更高版本。旧版客户端无法打开含验证器的工作区。
+
+PocketSSH 把日常运维用到的工具放在一起。你可以按服务、客户或环境分组，在不同标签页中打开同一组的项目。
 
 例如，值班时收到告警，你可以在**生产环境**分组中打开以下四个项目。
 
@@ -104,8 +110,6 @@ ZMODEM 下载遇到同名文件时会添加数字后缀，保留原文件。上�
 | --- | --- |
 | **实时编辑** | 设置文本格式、编辑表格、勾选任务和插入图片。 |
 | **源码** | 精确控制 Markdown 语法和空格。实时编辑会自动规范部分格式。 |
-| **分栏** | 并排查看源码和预览。Android 上的编辑区宽度至少为 420 dp 时才显示此选项。 |
-| **阅读** | 查阅操作步骤，防止误改便签。 |
 
 在 macOS 上，可以粘贴截图、拖入图片或选择**插入图片**。在 Android 上，选择**插入 → 插入图片**。如需离线查看同步过来的图片，请先联网打开图片，让应用缓存到本机。
 
@@ -203,6 +207,7 @@ sh scripts/test-localization.sh
 
 # 使用测试窗口和临时数据运行 macOS 原生界面回归测试
 scripts/test-workspace-tree.sh
+scripts/test-authenticator.sh
 scripts/test-notes.sh
 scripts/test-local-vault.sh
 scripts/test-auto-sync.sh

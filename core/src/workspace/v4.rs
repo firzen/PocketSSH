@@ -503,6 +503,70 @@ mod tests {
         v["password"] = r["password"].clone();
         v
     }
+    #[test]
+    fn authenticators_sync_conflicts_deletions_and_encrypted_storage() {
+        let store = Cloud::default();
+        let mut first = request();
+        let secret = data_encoding::BASE32_NOPAD.encode(&rand::random::<[u8; 20]>());
+        first["authenticators"] = json!([{"id":uuid("auth"),"name":"Example","group":"dev","issuer":"Example","account":"alice","secret":secret,"algorithm":"SHA1","digits":6,"period":30}]);
+        let saved = run(&store, &first);
+        assert_eq!(saved["authenticators"], first["authenticators"]);
+        let mut peer = request();
+        peer["password"] = first["password"].clone();
+        peer["authenticators"] = json!([]);
+        let mut peer = run(&store, &peer);
+        assert_eq!(peer["authenticators"], first["authenticators"]);
+        for bytes in store.files.borrow().values() {
+            assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+        // Missing type declarations and invalid profiles fail before publication.
+        let snapshot = Snapshot::from_request(&first).unwrap();
+        assert_eq!(snapshot.types["authenticator"], 1);
+        let mut bad = snapshot.clone();
+        bad.types.remove("authenticator");
+        assert!(bad.output().is_err());
+        let before = store.files.borrow().clone();
+        let mut invalid = saved.clone();
+        invalid["authenticators"][0]["period"] = json!(0);
+        assert!(dispatch(&store, &invalid).is_err());
+        assert_eq!(*store.files.borrow(), before);
+        // Simultaneous edits retain both accounts.
+        let mut mine = saved;
+        mine["authenticators"][0]["account"] = json!("local");
+        peer["authenticators"][0]["account"] = json!("remote");
+        run(&store, &peer);
+        let merged = run(&store, &mine);
+        assert_eq!(merged["authenticators"].as_array().unwrap().len(), 2);
+        // Deletions use the same persistent cross-target receipts as other types.
+        let item = &merged["authenticators"][0];
+        let receipt =
+            workspace_deletion(&json!({"kind":"authenticator","item":item,"receipts":{}})).unwrap();
+        let mut deleted = merged.clone();
+        deleted["authenticators"] = json!([merged["authenticators"][1].clone()]);
+        deleted["workspaceDeletions"] = receipt["receipts"].clone();
+        let result = run(&store, &deleted);
+        assert_eq!(result["authenticators"].as_array().unwrap().len(), 1);
+        let mut stale = merged;
+        stale["workspaceDeletions"] = receipt["receipts"].clone();
+        // An unchanged offline copy follows the confirmed cloud deletion.
+        assert_eq!(
+            run(&store, &stale)["authenticators"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        // A genuine offline edit remains available.
+        stale["authenticators"][0]["account"] = json!("offline-edited");
+        assert_eq!(
+            run(&store, &stale)["authenticators"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
     fn ssh_pair() -> (Value, Value) {
         let mut android = request();
         let credential = hash(&rand::random::<[u8; 32]>());

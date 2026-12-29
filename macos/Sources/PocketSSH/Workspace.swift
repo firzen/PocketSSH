@@ -9,12 +9,21 @@ struct Workspace: View {
     @ObservedObject private var autoSync = AutoSync.shared
     @AppStorage("compactUI") private var compact = false
     @AppStorage(SidebarLayout.key) private var directoryMode = true
+    @AppStorage("workspace.categoryView") private var categoryView = false
+    @State private var collapsedCategories = Set<String>()
+    @State private var categorySearchCollapsed = Set<String>()
+    @State private var listedCategoryView = false
     @ObservedObject private var book = NoteBook.shared
     @State private var editors: [UUID:NoteEditor] = [:]
     @State private var notePrompt:NotePrompt?
     @State private var sidebarVisible = true
     @State private var replacement: SessionModel?
     @State private var history: SessionModel?
+    @State private var authenticators:[AuthenticatorProfile] = []
+    @State private var authenticatorEditor:AuthenticatorProfile?
+    @State private var authenticatorTabs:[UUID] = []
+    @State private var authenticatorsReady = false
+    private var currentAuthenticator:AuthenticatorProfile? { authenticators.first { $0.id == model.selected && authenticatorTabs.contains($0.id) } }
     @State private var profilesReady = false
     @State private var postgresProfiles: [PostgresProfile] = []
     @State private var postgresEditor: PostgresProfile?
@@ -34,15 +43,17 @@ struct Workspace: View {
         get { if case .item(let id) = selection { return id }; return nil }
         nonmutating set { selection = newValue.map(TreeTarget.item) }
     }
-    private var activeID:UUID? { currentTab?.host.id ?? currentDatabase?.profile.id ?? currentNote?.id }
+    private var activeID:UUID? { currentTab?.host.id ?? currentDatabase?.profile.id ?? currentAuthenticator?.id ?? currentNote?.id }
     private var connections:[WorkspaceItem] {
-        model.hosts.map(WorkspaceItem.ssh) + postgresProfiles.map(WorkspaceItem.postgres) + book.notes.map(WorkspaceItem.note)
+        model.hosts.map(WorkspaceItem.ssh) + postgresProfiles.map(WorkspaceItem.postgres) + book.notes.map(WorkspaceItem.note) + authenticators.map(WorkspaceItem.authenticator)
     }
-    private var listing:WorkspaceListing { index.listing(connections,folders:book.groups,query:query) }
+    private var listing:WorkspaceListing { index.listing(connections,folders:book.groups,query:query,categorized:categoryView) }
     private var collapsed:Set<String> {
-        get { query.isEmpty ? collapsedGroups : searchCollapsed }
+        get { categoryView ? (query.isEmpty ? collapsedCategories : categorySearchCollapsed) : (query.isEmpty ? collapsedGroups : searchCollapsed) }
         nonmutating set {
-            if query.isEmpty { collapsedGroups = newValue }
+            if categoryView {
+                if query.isEmpty { collapsedCategories=newValue } else { categorySearchCollapsed=newValue }
+            } else if query.isEmpty { collapsedGroups = newValue }
             else { searchCollapsed = newValue }
         }
     }
@@ -50,10 +61,11 @@ struct Workspace: View {
         guard let id=activeID,let row=connections.first(where: { $0.id == id }) else { return }
         if !query.isEmpty && listing.owners[id] == nil { query = "" }
         selectedHost=id
-        if query.isEmpty { collapsedGroups.remove(row.group) } else { searchCollapsed.remove(row.group) }
+        collapsed.remove(categoryView ? row.category : row.group)
     }
     private func openConnection(_ row: WorkspaceItem) {
         switch row {
+        case .authenticator(let a): openAuthenticator(a)
         case .note(let n): activate(n)
         case .ssh(let host): openHost(host)
         case .postgres(let profile):
@@ -83,7 +95,7 @@ struct Workspace: View {
     private func focusTerminal() {
         if let n = currentNote { editors[n.id]?.focus(); return }
         searchFocused = false
-        if currentDatabase != nil { treeFocused=false; return }
+        if currentDatabase != nil || currentAuthenticator != nil { treeFocused=false; return }
         if currentTab == nil {
             if selection == nil { selection=listing.targets(collapsed:collapsed).first }
             treeFocused = true
@@ -106,7 +118,7 @@ struct Workspace: View {
     private func connectSelected() {
         if case .group(let name) = selection { toggleGroup(name); return }
         if let row=connections.first(where: { $0.id == selectedHost }),
-           listing.owners[row.id] != nil,!collapsed.contains(row.group) { openConnection(row) }
+           listing.owners[row.id] != nil,!collapsed.contains(categoryView ? row.category : row.group) { openConnection(row) }
     }
     private func selectHost(_ host: Host) {
         selectedHost = host.id; searchFocused = false; treeFocused = true
@@ -134,16 +146,17 @@ struct Workspace: View {
     }
     private func updateSearchSelection() {
         searchCollapsed.removeAll()
+        categorySearchCollapsed.removeAll()
         let result=listing
         if query.isEmpty {
             if !searchFocused,case .group(let name)=selection,result.groups.contains(name) { return }
             if !searchFocused,let id=selectedHost,let owner=result.owners[id] {
-                if collapsedGroups.contains(owner) { selection = .group(owner) }
+                if collapsed.contains(owner) { selection = .group(owner) }
                 return
             }
             if let id=activeID,let group=result.owners[id] {
-                selection = collapsedGroups.contains(group) ? .group(group) : .item(id)
-            } else { selection=result.targets(collapsed:collapsedGroups).first }
+                selection = collapsed.contains(group) ? .group(group) : .item(id)
+            } else { selection=result.targets(collapsed:collapsed).first }
         } else { selection=result.step(nil,by:1,collapsed:[],itemsOnly:true) }
     }
     private func switchSession(_ direction: Int) {
@@ -191,14 +204,17 @@ struct Workspace: View {
     }
     private func requireEditable() throws {
         guard !autoSync.busy else { throw CoreFailure(message:L("同步正在进行，请稍后重试")) }
-        guard model.storageReady,book.ready,profilesReady else { throw CoreFailure(message:L("本机加密资料尚未成功读取，禁止覆盖已有资料")) }
+        guard model.storageReady,book.ready,profilesReady,authenticatorsReady else { throw CoreFailure(message:L("本机加密资料尚未成功读取，禁止覆盖已有资料")) }
     }
     private func reorganize(_ group:String,to destination:String) throws {
         try requireEditable()
         guard projectGroups.contains(group) else { throw CoreFailure(message:L("分组不可用")) }
         var next=WorkspaceConnections(hosts:model.hosts,profiles:postgresProfiles)
         next.moveGroup(group,to:destination)
-        try book.reorganize(group,to:destination,hosts:next.hosts,profiles:next.profiles)
+        var auth = authenticators
+        for i in auth.indices where auth[i].group == group { auth[i].group = destination }
+        try book.reorganize(group,to:destination,hosts:next.hosts,profiles:next.profiles,updates:[AuthenticatorProfile.vaultAccount:try JSONEncoder().encode(auth)])
+        authenticators = auth
         model.hosts=next.hosts
         postgresProfiles=next.profiles
         collapsedGroups.remove(group)
@@ -295,15 +311,15 @@ struct Workspace: View {
             }
     }
     private func groupHeader(_ name:String,count:Int) -> some View {
-        SidebarFolder(name:name,count:count,collapsed:collapsed.contains(name),
+        SidebarFolder(name:name,category:categoryView,count:count,collapsed:collapsed.contains(name),
                       selected:selection == .group(name),focused:treeFocused,toggle:{
             searchFocused=false; treeFocused=true; toggleGroup(name)
         }) {
-            newItems(name)
+            newItems(categoryView ? "未分组" : name)
         } actions: {
             Button(L("全部展开")) { collapsed=[] }
             Button(L("全部折叠")) { selection = .group(name); collapsed=Set(listing.groups) }
-            if name != "未分组" {
+            if !categoryView && name != "未分组" {
                 Divider()
                 Button(L("重命名分组")) { notePrompt=NotePrompt(group:name,folder:true,originalFolder:name) }
                 Button(L("删除分组"),role:.destructive) { removeGroup(name) }
@@ -311,7 +327,7 @@ struct Workspace: View {
         }
         .id(TreeTarget.group(name))
         .dropDestination(for:String.self) { values,_ in
-            guard let value=values.first else { return false }
+            guard !categoryView,let value=values.first else { return false }
             return moveProject(value,to:name)
         }
     }
@@ -320,6 +336,7 @@ struct Workspace: View {
             switch row {
             case .ssh(let host): hostRow(host)
             case .postgres(let profile): postgresRow(profile)
+            case .authenticator(let a): authenticatorRow(a)
             case .note(let note): noteRow(note,match:match)
             }
         }
@@ -334,7 +351,7 @@ struct Workspace: View {
     }
     private var hostTree:some View {
         let items=connections
-        let result=index.listing(items,folders:book.groups,query:query)
+        let result=index.listing(items,folders:book.groups,query:query,categorized:categoryView)
         let lookup=Dictionary(items.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
         let folded=collapsed
         let targets=result.targets(collapsed:folded)
@@ -360,6 +377,12 @@ struct Workspace: View {
                 .onKeyPress(.escape) { if !query.isEmpty { query="" } else { focusTerminal() }; return .handled }
                 .onChange(of:selection) { _,target in if let target { proxy.scrollTo(target) } }
                 .onChange(of:targets) { _,visible in
+                    if listedCategoryView != categoryView {
+                        listedCategoryView=categoryView
+                        if let id=selectedHost,let owner=result.owners[id] { collapsed.remove(owner) }
+                        else { selection=nil }
+                        return
+                    }
                     if let selection,!visible.contains(selection) {
                         if case .item(let id)=selection,let owner=result.owners[id] { self.selection = .group(owner) }
                         else { self.selection=visible.first }
@@ -392,9 +415,10 @@ struct Workspace: View {
                         }.buttonStyle(ProjectActionStyle()).frame(width:184).padding(8)
                     }
                 Menu {
-                    Picker(L("左栏显示"),selection:$directoryMode) {
-                        Label(L("目录模式"),systemImage:"list.bullet").tag(true)
-                        Label(L("详细模式"),systemImage:"list.bullet.rectangle").tag(false)
+                    Toggle(L("工作区显示详情"),isOn:Binding(get:{ !directoryMode },set:{ directoryMode = !$0 }))
+                    Picker(L("工作区视图"),selection:$categoryView) {
+                        Text(L("分组视图")).tag(false)
+                        Text(L("分类视图")).tag(true)
                     }.pickerStyle(.inline)
                     Divider()
                     Button(L("全部展开")) { collapsed=[] }
@@ -611,6 +635,7 @@ struct Workspace: View {
                                     return true
                                 }
                             }
+                            authenticatorTabViews
                             noteTabs
                         }
                     }
@@ -632,7 +657,9 @@ struct Workspace: View {
     }
     private var sessions: some View {
         VStack(spacing:0) {
-            if let note = currentNote, let editor = editors[note.id] {
+            if let auth = currentAuthenticator {
+                AuthenticatorPanel(profile:auth) { authenticatorEditor = auth }.id(auth.id)
+            } else if let note = currentNote, let editor = editors[note.id] {
                 NotePanel(editor:editor,book:book,note:note,
                     rename:{ notePrompt = NotePrompt(note:note,group:note.group) },
                     export:{ exportNote(note.id) }).id(ObjectIdentifier(editor))
@@ -668,6 +695,7 @@ struct Workspace: View {
             }.frame(minWidth:600,maxWidth:.infinity,maxHeight:.infinity)
         }.background(Chrome.background).foregroundStyle(Chrome.primary).tint(Chrome.mint).frame(minWidth:900,minHeight:600)
             .background(SessionWindowShortcuts(closeSession: {
+                if let a = currentAuthenticator { closeAuthenticator(a.id); return true }
                 if let note = currentNote { closeNote(note); return true }
                 if let tab = currentDatabase { closePostgres(tab); return true }
                 guard let tab = model.tabs.first(where: { $0.id == model.selected }) ?? model.tabs.last else { return false }
@@ -698,6 +726,7 @@ struct Workspace: View {
                 NoteForm(prompt:prompt,groups:destinations) { name,group in try savePrompt(prompt,name:name,group:group) }
             }
             .sheet(item:$history,onDismiss:focusTerminal) { tab in TerminalHistory(session:tab) }
+            .sheet(item:$authenticatorEditor) { a in AuthenticatorEditor(profile:a,save:saveAuthenticator) }
             .sheet(item:$postgresEditor) { profile in
                 PostgresProfileEditor(profile:profile,
                                       isNew:!postgresProfiles.contains { $0.id == profile.id },
@@ -727,9 +756,19 @@ struct Workspace: View {
             .onChange(of:collapsedGroups) { _,groups in
                 UserDefaults.standard.set(groups.map(WorkspaceIndex.folderKey),forKey:"workspace.collapsed")
             }
+            .onChange(of:collapsedCategories) { _,groups in
+                UserDefaults.standard.set(Array(groups),forKey:"workspace.collapsedCategories")
+            }
+            .onChange(of:categoryView) { _,_ in
+                if let id=selectedHost,let owner=listing.owners[id] { collapsed.remove(owner) }
+                else { selection=nil }
+            }
             .onAppear {
+                listedCategoryView=categoryView
+                collapsedCategories=Set(UserDefaults.standard.stringArray(forKey:"workspace.collapsedCategories") ?? [])
                 model.load()
                 loadPostgresProfiles()
+                loadAuthenticators()
                 book.load()
                 let saved=Set(UserDefaults.standard.stringArray(forKey:"workspace.collapsed") ?? [])
                 collapsedGroups=Set(projectGroups.filter { saved.contains(WorkspaceIndex.folderKey($0)) })
@@ -738,6 +777,7 @@ struct Workspace: View {
             }
             .onReceive(autoSync.$revision.dropFirst()) { _ in
                 loadPostgresProfiles()
+                loadAuthenticators()
                 editors = editors.filter { book.openIDs.contains($0.key) }
                 if let n = currentNote {
                     prepareEditor(n,focus:!searchFocused && !treeFocused && editors[n.id]?.web.window?.firstResponder === editors[n.id]?.web)
@@ -798,10 +838,11 @@ private extension Workspace {
         guard let id = model.selected, book.openIDs.contains(id) else { return nil }
         return book.item(id)
     }
-    var tabIDs:[UUID] { model.postgresTabs.map(\.id) + model.tabs.map(\.id) + book.openIDs }
+    var tabIDs:[UUID] { model.postgresTabs.map(\.id) + model.tabs.map(\.id) + authenticatorTabs + book.openIDs }
     var projectGroups:[String] { Array(Set(connections.map(\.group)).union(book.groups)).sorted(by:WorkspaceIndex.groupOrder) }
     var destinations:[String] { projectGroups.filter { $0 != "未分组" } + ["未分组"] }
     var defaultGroup:String {
+        if categoryView { return "未分组" }
         if case .group(let group)=selection,projectGroups.contains(group) { return group }
         return connections.first { $0.id == selectedHost }?.group ?? "未分组"
     }
@@ -886,6 +927,7 @@ private extension Workspace {
         }
     }
     @ViewBuilder func newItems(_ group:String,shortcuts:Bool = false) -> some View {
+        Button { showNew=false; authenticatorEditor=AuthenticatorProfile(group:group) } label: { Label(L("验证器"),systemImage:"number.circle") }.disabled(!authenticatorsReady)
         Button { showNew=false; connecting = Host(name:"",address:"",user:"",port:22,group:group) } label: { HStack { Label(L("SSH 连接"),systemImage:"server.rack"); if shortcuts { Spacer(); Text("1").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("1"),modifiers:[]) : nil)
         Button { showNew=false; postgresEditor = PostgresProfile(name:"",group:group == "未分组" ? "" : group,host:"",user:"",database:"") } label: { HStack { Label("PostgreSQL",systemImage:"cylinder"); if shortcuts { Spacer(); Text("2").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("2"),modifiers:[]) : nil)
         Button { showNew=false; notePrompt = NotePrompt(group:group) } label: { HStack { Label(L("Markdown 便签"),systemImage:"note.text"); if shortcuts { Spacer(); Text("3").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("3"),modifiers:[]) : nil).disabled(!book.ready)
@@ -900,6 +942,7 @@ private extension Workspace {
               let row = connections.first(where: { $0.id == id }), row.group != group else { return false }
         change {
             switch row {
+            case .authenticator(var a): a.group = group; try saveAuthenticator(a)
             case .note(var n): n.group = group; n.touch(); try book.put(n)
             case .ssh(var h): h.group = group; h.modified=Date(); try model.replaceHosts(model.hosts.map { $0.id == id ? h : $0 })
             case .postgres(var p): p.group = group; try savePostgres(p)
@@ -948,6 +991,75 @@ private extension Workspace {
                 Text(currentDatabase == nil ? "SSH · UTF-8" : "PostgreSQL")
                 Divider().frame(height:12)
                 Text(L("{0} 个会话",model.tabs.count + model.postgresTabs.count))
+            }
+        }
+    }
+}
+
+private extension Workspace {
+    func loadAuthenticators() {
+        do {
+            authenticators = try Vault.read(AuthenticatorProfile.vaultAccount).map(AuthenticatorProfile.decode) ?? []
+            authenticatorsReady = true
+            authenticatorTabs.removeAll { id in !authenticators.contains { $0.id == id } }
+        } catch { authenticatorsReady = false; model.message = error.localizedDescription }
+    }
+    func saveAuthenticator(_ input:AuthenticatorProfile) throws {
+        try requireEditable()
+        var value = input
+        value.name = value.name.trimmingCharacters(in:.whitespacesAndNewlines)
+        value.group = value.group.trimmingCharacters(in:.whitespacesAndNewlines)
+        if value.group.isEmpty { value.group = "未分组" }
+        value.secret = value.secret.filter { !$0.isWhitespace }.uppercased()
+        value.modified = Date()
+        var next = authenticators.filter { $0.id != value.id }; next.append(value)
+        let data = try JSONEncoder().encode(next)
+        _ = try AuthenticatorProfile.decode(data)
+        try Vault.store.commit([AuthenticatorProfile.vaultAccount:data])
+        authenticators = next
+        autoSync.schedule(after:5)
+    }
+    func openAuthenticator(_ a:AuthenticatorProfile) {
+        if !authenticatorTabs.contains(a.id) { authenticatorTabs.append(a.id) }
+        model.selected = a.id; selectedHost = a.id; searchFocused = false; treeFocused = false
+    }
+    func closeAuthenticator(_ id:UUID) {
+        authenticatorTabs.removeAll { $0 == id }
+        if model.selected == id { model.selected = tabIDs.last }
+    }
+    func deleteAuthenticator(_ a:AuthenticatorProfile) {
+        let alert = NSAlert()
+        alert.messageText = L("删除验证器「{0}」？",a.name)
+        alert.informativeText = L("删除将同步到其他设备。请确认仍有其他登录方式。")
+        alert.addButton(withTitle:L("取消")); alert.addButton(withTitle:L("删除"))
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        change {
+            try requireEditable()
+            let next = authenticators.filter { $0.id != a.id }
+            try Vault.store.commit([AuthenticatorProfile.vaultAccount:try JSONEncoder().encode(next),
+                LocalVault.deletionAccount:try Vault.store.recordDeletion("authenticator",item:a.json)])
+            authenticators = next; closeAuthenticator(a.id); autoSync.schedule(after:5)
+        }
+    }
+    func authenticatorRow(_ a:AuthenticatorProfile) -> some View {
+        SidebarProjectRow(item:.authenticator(a),selected:selectedHost == a.id,focused:treeFocused,directory:directoryMode) { EmptyView() }
+            .onTapGesture(count:2) { openAuthenticator(a) }
+            .simultaneousGesture(TapGesture().onEnded { selectedHost=a.id; searchFocused=false; treeFocused=true })
+            .contextMenu {
+                Button(L("打开")) { openAuthenticator(a) }
+                Button(L("编辑验证器")) { authenticatorEditor=a }
+                moveMenu(.authenticator(a))
+                Divider()
+                Button(L("删除"),role:.destructive) { deleteAuthenticator(a) }
+            }
+    }
+    @ViewBuilder var authenticatorTabViews:some View {
+        ForEach(authenticatorTabs,id:\.self) { id in
+            if let a = authenticators.first(where: { $0.id == id }) {
+                WorkspaceTab(title:a.name,detail:a.account,selected:model.selected == id,
+                    select:{ model.selected=id; selectActive() },close:{ closeAuthenticator(id) }) {
+                    Image(systemName:"number.circle").foregroundStyle(Chrome.mint)
+                }.id(id)
             }
         }
     }

@@ -39,7 +39,7 @@ func check(_ value:Bool,_ what:String) throws {
         try check(try await js("document.querySelector('article .tiptap input[type=checkbox]').click(); window.notes.snapshot().text.includes('[x] task')"),"Task toggle failed")
         editor.command("undo")
         try await Task.sleep(for:.milliseconds(600))
-        editor.mode = .split
+        editor.mode = .source
         try await Task.sleep(for:.milliseconds(400))
         let unchanged = try await editor.web.evaluateJavaScript("window.notes.snapshot().text") as? String
         try check(unchanged == n.text,"Undo or mode change rewrote original Markdown")
@@ -83,6 +83,7 @@ func check(_ value:Bool,_ what:String) throws {
         })()
         """
         try check(try await js(richPaste),"HTML clipboard ignored")
+        editor.mode = .live
         try await Task.sleep(for:.milliseconds(350))
         try check(try await js("""
         (()=>{const a=document.querySelector("article")
@@ -91,6 +92,7 @@ func check(_ value:Bool,_ what:String) throws {
             !window.notes.snapshot().text.includes('bad()')
         })()
         """),"Numbered list, inline code, bold, bullets or link lost")
+        editor.mode = .source
         editor.command("undo")
         try await Task.sleep(for:.milliseconds(150))
         try check(book.item(n.id)?.text == n.text,"Rich paste undo failed")
@@ -115,7 +117,7 @@ func check(_ value:Bool,_ what:String) throws {
         """#),"Live Markdown paste lost the table or inline code")
         editor.command("undo")
         try await Task.sleep(for:.milliseconds(150))
-        editor.mode = .split
+        editor.mode = .source
         try await Task.sleep(for:.milliseconds(200))
         try check(try await js("pasteFixture('<pre># Sample</pre>','# Sample'); window.notes.snapshot().text.startsWith('# Sample# PocketSSH')"),"Plain Markdown was reformatted")
         editor.command("undo")
@@ -126,8 +128,10 @@ func check(_ value:Bool,_ what:String) throws {
         try check(try await js("""
         pasteFixture('<ol start="4"><li><span style="font-family: Menlo">sample A</span></li><li><span style="font-weight: 700">sample B</span></li></ol><table><tr><th>A</th><th>B</th></tr><tr><td>cat</td><td>dog</td></tr></table>','sample A sample B')
         """),"Styled clipboard ignored")
+        editor.mode = .live
         try await Task.sleep(for:.milliseconds(350))
         try check(try await js("document.querySelector('article ol')?.start===4 && !!document.querySelector('article ol code') && !!document.querySelector('article ol strong') && document.querySelector('article table td')?.textContent==='cat'"),"CSS inline styles, list start or HTML table lost")
+        editor.mode = .source
         editor.command("undo")
         try await Task.sleep(for:.milliseconds(150))
         editor.mode = .source
@@ -144,8 +148,6 @@ func check(_ value:Bool,_ what:String) throws {
         editor.command("undo")
         try await Task.sleep(for:.milliseconds(150))
         try check(book.item(n.id)?.text == n.text,"Undo failed")
-        editor.mode = .read
-        try check(try await js("document.body.dataset.mode==='read' && !document.querySelector('#format').offsetHeight"),"Read mode missing")
         editor.mode = .source
         try await Task.sleep(for:.milliseconds(150))
         try check(try await js("""
@@ -180,9 +182,9 @@ func check(_ value:Bool,_ what:String) throws {
         try await Task.sleep(for:.milliseconds(500))
         try check(book.item(n.id)!.text.contains("attachment://"+ref),"Missing image reference")
         try check(try await js("document.querySelector('article .tiptap img.note-image')?.naturalWidth>0"),"Live image not rendered")
-        editor.mode = .split
+        editor.mode = .live
         try await Task.sleep(for:.milliseconds(350))
-        try check(try await js("document.querySelector('article img.note-image')?.naturalWidth>0 && !!document.querySelector('article .remote-image')"),"Split preview image or remote consent missing")
+        try check(try await js("document.querySelector('article img.note-image')?.naturalWidth>0 && !!document.querySelector('article .remote-image')"),"Live image or remote consent missing")
         try check(try await js("document.querySelector('article img.note-image').click(); !!document.querySelector('dialog[open] img')"),"Image zoom failed")
         _ = try await js("document.querySelector('dialog').click();true")
         let out = dir.appendingPathComponent("export.md")
@@ -300,7 +302,7 @@ func check(_ value:Bool,_ what:String) throws {
         let damaged = NoteBook(vault:vault)
         damaged.load()
         try check(!damaged.ready && !damaged.save(),"Corruption was ignored")
-        print("PASS: Tiptap tables, search, source preservation, formatted HTML paste, ordered and bullet lists, CSS, tables, undo, shared image, delete, undo, autosave cleanup, WKWebView, image paste/drop, zoom, binary storage, deduplication, export, live/source/split/read, highlighting, offline preview, undo, encrypted autosave, reload, sync conflicts, deletion and stale/corrupt data")
+        print("PASS: Tiptap tables, search, source preservation, formatted HTML paste, ordered and bullet lists, CSS, tables, undo, shared image, delete, undo, autosave cleanup, WKWebView, image paste/drop, zoom, binary storage, deduplication, export, live/source, highlighting, offline preview, undo, encrypted autosave, reload, sync conflicts, deletion and stale/corrupt data")
     }
     @MainActor static func main() async {
         _ = NSApplication.shared

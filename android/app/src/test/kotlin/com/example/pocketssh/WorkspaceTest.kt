@@ -34,6 +34,26 @@ class WorkspaceTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun authenticatorsParticipateInSyncAndMetadataSearch() {
+        val dir=Files.createTempDirectory("auth-sync").toFile()
+        try {
+            // Random test-only material; no production credential.
+            val item=JSONObject().put("id",newID()).put("name","Example").put("issuer","Example")
+                .put("account","alice").put("secret",newID())
+            val records=JSONArray().put(item)
+            val sync=WorkspaceSync({if(it==AUTHENTICATOR_ACCOUNT) records.toString() else null},NoteImages(dir)) { action ->
+                assertEquals(item.toString(),action.getJSONArray("authenticators").getJSONObject(0).toString())
+                response(JSONArray()).put("authenticators",records)
+            }
+            for(op in listOf("sync","onedrive_sync")) {
+                val result=sync.run(JSONObject().put("op",op),null)
+                assertEquals(records.toString(),workspaceUpdates(result,JSONObject())[AUTHENTICATOR_ACCOUNT])
+            }
+            val project=Project(-3,item)
+            assertTrue(project.matches("alice"));assertTrue(project.matches("TOTP"))
+            assertFalse(project.matches(item.getString("secret")))
+        } finally {dir.deleteRecursively()}
+    }
     @Test fun orderAndSearch() {
         assertEquals(listOf("dev2","dev10","未分组"),listOf("dev10","未分组","dev2").sortedWith(folderOrder))
         val pg=Project(-1,JSONObject().put("name","db").put("modified",1))
@@ -44,7 +64,7 @@ class WorkspaceTest {
         assertEquals("未分组",pg.folder)
         assertTrue(kotlin.math.abs(modifiedNow()+978307200-System.currentTimeMillis()/1000.0)<2)
     }
-    private fun response(notes:JSONArray)=JSONObject().put("hosts",JSONArray()).put("postgres",JSONArray())
+    private fun response(notes:JSONArray)=JSONObject().put("hosts",JSONArray()).put("postgres",JSONArray()).put("authenticators",JSONArray())
         .put("notes",notes).put("groups",JSONArray(listOf("empty")))
         .put("workspaceBaseline",JSONObject().put("v4",JSONObject()).put("items",JSONObject()).put("groups",JSONArray(listOf("empty"))))
     @Test fun v4RoundTripAndImageLifecycle() {

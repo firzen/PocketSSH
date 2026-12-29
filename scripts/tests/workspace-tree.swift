@@ -34,6 +34,13 @@ import Foundation
             let ordered=index.listing(mixed,folders:["未分组"],query:q)
             precondition(ordered.groups == ["Group 2","Group 10","未分组"])
         }
+        let categorized=index.listing([.ssh(h),.ssh(other),.postgres(pg),.note(n)],folders:book.groups,query:"",categorized:true)
+        precondition(categorized.groups == ["SSH","数据库","便签"])
+        precondition(categorized.owners[h.id] == "SSH" && categorized.owners[n.id] == "便签")
+        precondition(categorized.rows["SSH"]?.count == 2 && categorized.rows["empty"] == nil)
+        let categorySearch=index.listing([.ssh(h),.ssh(other),.postgres(pg),.note(n)],folders:book.groups,query:"server",categorized:true)
+        precondition(categorySearch.groups == ["SSH","便签"] && categorySearch.snippets[n.id] == "server")
+        precondition(h.group == "A" && n.group == "A")
         let all=search("")
         precondition(all.rows["A"] == [n.id,pg.id,h.id])
         precondition(all.step(.group("A"),by:1,collapsed:["A"],itemsOnly:false) == .group("B"))

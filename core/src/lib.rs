@@ -1,4 +1,5 @@
 //! PocketSSH shared core. JSON is an in-memory FFI transport, never a log or config.
+mod authenticator;
 mod changes;
 mod crypto;
 #[cfg(feature = "database")]
@@ -48,9 +49,21 @@ fn dispatch(request: &str) -> Result<Value, String> {
         return Err("工作区包含新版格式，请升级 PocketSSH 后再同步".into());
     }
     match op {
+        "authenticator_export" => authenticator::export(&value["item"]),
+        "authenticator_import" => authenticator::import(text("uri")),
+        "authenticator_validate" => {
+            authenticator::validate(&value["item"])?;
+            Ok(json!({"valid":true}))
+        }
+        "authenticator_code" => authenticator::code(
+            &value["item"],
+            value["timestamp"]
+                .as_u64()
+                .unwrap_or_else(|| chrono::Utc::now().timestamp().max(0) as u64),
+        ),
         #[cfg(feature = "database")]
-        "pg_review" | "pg_prepare" | "pg_stage" | "pg_abort" | "pg_open" | "pg_query" | "pg_objects"
-        | "pg_preview" | "pg_close" | "pg_cancel" => database::dispatch(op, &value),
+        "pg_review" | "pg_prepare" | "pg_stage" | "pg_abort" | "pg_open" | "pg_query"
+        | "pg_objects" | "pg_preview" | "pg_close" | "pg_cancel" => database::dispatch(op, &value),
         "workspace_deletion" => workspace::workspace_deletion(&value),
         "vault_encrypt" | "vault_decrypt" => {
             use base64::{engine::general_purpose::STANDARD, Engine};

@@ -419,7 +419,7 @@ struct PostgresPanel: View {
             if session.viewingSQL {
                 Group {
                     Button(action:session.runSQL) { Label(L("运行 SQL"),systemImage:"play.fill").foregroundStyle(Chrome.mint) }
-                        .keyboardShortcut("r",modifiers:.command).help(L("运行 SQL") + " (⌘R / ⌘↩)")
+                        .help(L("运行 SQL") + " (⌘↩)")
                     Button(L("运行全部")) { session.run() }.help(L("运行全部") + " (⌘⇧↩)")
                 }.disabled(session.closed || session.busy || session.sql.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             } else {
@@ -643,8 +643,7 @@ private struct PostgresSQLEditor: NSViewRepresentable {
         private func runShortcut(_ event: NSEvent) -> Bool {
             let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
             let enter = event.keyCode == 36 || event.keyCode == 76
-            if (modifiers == .command && (enter || event.charactersIgnoringModifiers == "r")) ||
-                (enter && modifiers == [.command, .shift]) {
+            if enter && (modifiers == .command || modifiers == [.command, .shift]) {
                 dismissSuggestions()
                 MainActor.assumeIsolated {
                     if modifiers.contains(.shift), let session, session.viewingSQL {
@@ -1090,7 +1089,6 @@ struct PostgresProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var profile: PostgresProfile
     @State private var enteredPassword = ""
-    @State private var passwordVisible = false
     @State private var remember = true
     let isNew: Bool
     @State private var error = ""
@@ -1148,17 +1146,8 @@ struct PostgresProfileEditor: View {
             field(L("数据库名"), $profile.database)
             GridRow {
                 Text(L("密码"))
-                HStack {
-                    Group {
-                        if passwordVisible { TextField(L("密码"),text:$enteredPassword) }
-                        else { SecureField(L("密码"),text:$enteredPassword) }
-                    }.labelsHidden()
-                    Button { passwordVisible.toggle() } label: {
-                        Image(systemName:passwordVisible ? "eye.slash" : "eye")
-                    }.buttonStyle(.borderless)
-                        .accessibilityLabel(L(passwordVisible ? "隐藏密码" : "显示密码"))
-                        .help(L(passwordVisible ? "隐藏密码" : "显示密码"))
-                }
+                ProtectedCredentialInput(title: L("密码"), placeholder: L("密码"), value: $enteredPassword)
+                    .labelsHidden()
             }
             GridRow {
                 Color.clear.frame(width: 0, height: 0)
@@ -1273,7 +1262,7 @@ struct PostgresProfileEditor: View {
         }
         .onChange(of: enteredPassword) { _, _ in resetTest() }
         .onAppear { portText = String(profile.port); enteredPassword = profile.password ?? ""; remember = isNew || profile.password != nil }
-        .onDisappear { passwordVisible = false; enteredPassword = "" }
+        .onDisappear { enteredPassword = "" }
     }
 }
 

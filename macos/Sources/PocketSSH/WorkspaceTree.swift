@@ -6,20 +6,23 @@ enum TreeTarget:Hashable {
 }
 
 enum WorkspaceItem:Identifiable {
-    case ssh(Host), postgres(PostgresProfile), note(MarkdownNote)
+    case ssh(Host), postgres(PostgresProfile), note(MarkdownNote), authenticator(AuthenticatorProfile)
     var id:UUID {
-        switch self { case .ssh(let h): h.id; case .postgres(let p): p.id; case .note(let n): n.id }
+        switch self { case .authenticator(let a): a.id; case .ssh(let h): h.id; case .postgres(let p): p.id; case .note(let n): n.id }
+    }
+    var category:String {
+        switch self { case .ssh: "SSH"; case .postgres: "数据库"; case .note: "便签"; case .authenticator: "验证器" }
     }
     var name:String {
-        switch self { case .ssh(let h): h.name; case .postgres(let p): p.name; case .note(let n): n.title }
+        switch self { case .authenticator(let a): a.name; case .ssh(let h): h.name; case .postgres(let p): p.name; case .note(let n): n.title }
     }
     var group:String {
         let value:String
-        switch self { case .ssh(let h): value=h.group; case .postgres(let p): value=p.group; case .note(let n): value=n.group }
+        switch self { case .authenticator(let a): value=a.group; case .ssh(let h): value=h.group; case .postgres(let p): value=p.group; case .note(let n): value=n.group }
         return value.isEmpty ? "未分组" : value
     }
     var modified:Date? {
-        switch self { case .ssh(let h): h.modified; case .postgres(let p): p.modified; case .note(let n): n.modified }
+        switch self { case .authenticator(let a): a.modified; case .ssh(let h): h.modified; case .postgres(let p): p.modified; case .note(let n): n.modified }
     }
     // Only search metadata and note revision participate in cache invalidation.
     fileprivate var fields:[String] {
@@ -27,6 +30,7 @@ enum WorkspaceItem:Identifiable {
         case .ssh(let h): [h.address,h.user,String(h.port),"SSH"]
         case .postgres(let p): [p.host,p.user,p.database,String(p.port),"PostgreSQL"]
         case .note: ["Markdown","便签"]
+        case .authenticator(let a): [a.issuer,a.account,"TOTP","验证器"]
         }
     }
 }
@@ -57,7 +61,7 @@ final class WorkspaceIndex {
     private struct Key:Equatable {
         let id:UUID, name:String, group:String, fields:[String], revision:UUID?, modified:Date?
         init(_ item:WorkspaceItem) {
-            id=item.id; name=item.name; group=item.group; fields=item.fields; modified=item.modified
+            id=item.id; name=item.name; group=item.group; fields=item.fields + [item.category,L(item.category)]; modified=item.modified
             if case .note(let n) = item { revision=n.revision } else { revision=nil }
         }
     }
@@ -68,9 +72,9 @@ final class WorkspaceIndex {
     private typealias Match = (key:Key,rank:Int,snippet:String?)
     private var matches:[UUID:Match] = [:]
 
-    func listing(_ items:[WorkspaceItem],folders:Set<String>,query:String) -> WorkspaceListing {
+    func listing(_ items:[WorkspaceItem],folders:Set<String>,query:String,categorized:Bool = false) -> WorkspaceListing {
         let input = items.map(Key.init)
-        if lastQuery == query && self.folders == folders && input == keys { return cached }
+        if lastQuery == query && self.folders == folders && input == keys { return categorized ? categories(cached,items:items) : cached }
         if query != lastQuery { matches.removeAll(keepingCapacity:true) }
         var result = WorkspaceListing()
         var dates = [UUID:Date]()
@@ -110,6 +114,24 @@ final class WorkspaceIndex {
             }
         }
         matches=next; keys=input; self.folders=folders; lastQuery=query; cached=result
+        return categorized ? categories(result,items:items) : result
+    }
+    private func categories(_ source:WorkspaceListing,items:[WorkspaceItem]) -> WorkspaceListing {
+        var result=WorkspaceListing()
+        result.snippets=source.snippets
+        for item in items where source.owners[item.id] != nil {
+            result.rows[item.category,default:[]].append(item.id)
+            result.owners[item.id]=item.category
+        }
+        let order=items.sorted {
+            let lhs=$0.modified ?? .distantPast, rhs=$1.modified ?? .distantPast
+            if lhs != rhs { return lhs > rhs }
+            let cmp=$0.name.localizedStandardCompare($1.name)
+            return cmp == .orderedSame ? $0.id.uuidString < $1.id.uuidString : cmp == .orderedAscending
+        }.map(\.id)
+        let ranks=Dictionary(uniqueKeysWithValues:order.enumerated().map { ($0.element,$0.offset) })
+        result.groups=["SSH","数据库","便签","验证器"].filter { result.rows[$0] != nil }
+        for group in result.groups { result.rows[group]?.sort { ranks[$0,default:0] < ranks[$1,default:0] } }
         return result
     }
     static func groupOrder(_ lhs:String,_ rhs:String) -> Bool {

@@ -202,7 +202,7 @@ internal class NoteEditor(
                         .setPrimaryClip(ClipData.newPlainText("Markdown",value))
                     "link" -> if(Uri.parse(value).scheme in listOf("https","http"))
                         runCatching { owner.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(value))) }
-                    "pickImage" -> if(ready && mode!="read") {
+                    "pickImage" -> if(ready) {
                         picking(this@NoteEditor)
                         owner.startActivityForResult(
                         Intent(Intent.ACTION_OPEN_DOCUMENT).apply { this.type="image/*";addCategory(Intent.CATEGORY_OPENABLE) },82)
@@ -250,8 +250,7 @@ internal class NoteEditor(
         val paper=if(light) android.graphics.Color.WHITE else 0xff121920.toInt()
         root.setBackgroundColor(paper)
         header.gravity=Gravity.CENTER_VERTICAL
-        val modes=linkedMapOf("live" to L("实时编辑"), "source" to L("源码"),
-            "split" to L("分栏"), "read" to L("阅读"))
+        val modes=linkedMapOf("live" to L("实时编辑"), "source" to L("源码"))
         val modeButton=Button(owner,null,android.R.attr.borderlessButtonStyle).apply {
             isAllCaps=false
             textSize=14f
@@ -259,30 +258,19 @@ internal class NoteEditor(
             gravity=Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dp(16),0,dp(16),0)
         }
-        var canSplit=false
-        var previousEditMode="live"
         fun selectMode(id:String) {
             mode=id
-            if(id!="read") previousEditMode=id
             modeButton.text=modes.getValue(id)+"  ▾"
             modeButton.contentDescription=modes.getValue(id)
             if(ready) js("notes.configure("+options()+")")
         }
         selectMode(mode)
-        web.addOnLayoutChangeListener { _,left,_,right,_,_,_,_,_ ->
-            if(right<=left) return@addOnLayoutChangeListener
-            // Leave room for two text columns after the workspace sidebar.
-            canSplit=right-left>=dp(420)
-            if(!canSplit && previousEditMode=="split") previousEditMode="source"
-            if(mode=="split" && !canSplit) selectMode("source")
-        }
         modeButton.setOnClickListener { anchor ->
             PopupMenu(owner,anchor).apply {
                 for((id,title) in modes) {
-                    if(id=="split" && !canSplit) continue
                     menu.add(title).apply { isCheckable=true;isChecked=mode==id }
                         .setOnMenuItemClickListener {
-                            if(id!="split" || canSplit) selectMode(id)
+                            selectMode(id)
                             true
                         }
                 }
@@ -306,9 +294,7 @@ internal class NoteEditor(
             contentDescription=L("更多操作")
             setOnClickListener { anchor ->
                 PopupMenu(owner,anchor).apply {
-                    val toggle=if(mode=="read") previousEditMode else "read"
-                    menu.add(modes.getValue(toggle)).setOnMenuItemClickListener { selectMode(toggle);true }
-                    if(mode!="read") menu.add(L("保存")).setOnMenuItemClickListener {
+                    menu.add(L("保存")).setOnMenuItemClickListener {
                         if(ready) js("notes.command('save')")
                         true
                     }

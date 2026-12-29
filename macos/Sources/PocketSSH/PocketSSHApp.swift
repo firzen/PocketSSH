@@ -176,7 +176,7 @@ import CoreText
         focusSelected()
     }
 }
-@MainActor private func verifyForDisclosure(_ detail: String, action: String = L("验证并显示")) throws -> Bool {
+@MainActor func verifyForDisclosure(_ detail: String, action: String = L("验证并显示")) throws -> Bool {
     let alert = NSAlert()
     alert.messageText = L("验证统一加密密码")
     alert.informativeText = detail
@@ -205,7 +205,6 @@ struct ConnectSheet: View {
     @State private var save = true
     @State private var remember = true
     @State private var error = ""
-    @State private var passwordVisible = false
     private func finish(connect: Bool) {
         host.address = host.address.trimmingCharacters(in:.whitespacesAndNewlines)
         host.user = host.user.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -221,14 +220,6 @@ struct ConnectSheet: View {
             catch { self.error = error.localizedDescription; return }
         }
         password = "";pem = "";passphrase = "";dismiss()
-    }
-    private func togglePasswordVisibility() {
-        if passwordVisible { passwordVisible = false; return }
-        do {
-            guard try verifyForDisclosure(L("输入本机与同步共用的加密密码后，显示此连接的 SSH 密码。")) else { return }
-            error = ""
-            passwordVisible = true
-        } catch { self.error = L("加密密码验证失败，SSH 密码保持隐藏") }
     }
     var body: some View {
         let _ = uiLocale
@@ -246,25 +237,19 @@ struct ConnectSheet: View {
             Divider().overlay(Chrome.stroke).padding(.vertical,4)
             Picker(L("认证方式"),selection:$keyMode) { Text(L("密码")).tag(false); Text(L("私钥")).tag(true) }.pickerStyle(.segmented)
             if keyMode {
-                HStack { Text(L("私钥内容")); Spacer(); Button(L("导入私钥")) {
+                HStack { Spacer(); Button(L("导入私钥")) {
                     let panel = NSOpenPanel(); panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
                     if panel.runModal() == .OK, let url = panel.url {
                         do { let data = try Data(contentsOf:url); guard data.count <= 1024*1024, let text = String(data:data,encoding:.utf8) else { throw CoreFailure(message:L("请选择小于 1 MiB 的文本私钥")) }; pem = text }
                         catch { self.error = L("无法读取私钥文件") }
                     }
                 }}
-                TextEditor(text:$pem).focused($invalidField,equals:"pem").font(.system(.body,design:.monospaced)).frame(height:100)
-                SecureField(L("私钥口令（可留空）"),text:$passphrase)
+                ProtectedKeyField(title: L("私钥内容"), placeholder: L("私钥内容（粘贴）"), value: $pem, multiline: true)
+                    .focused($invalidField, equals: "pem")
+                ProtectedKeyField(title: L("私钥口令（可留空）"), placeholder: "", value: $passphrase)
             } else {
                 FieldCaption(L("认证密码")) {
-                    HStack {
-                        if passwordVisible { TextField(L("SSH 密码"),text:$password) }
-                        else { SecureField(L("SSH 密码"),text:$password) }
-                        Button(action:togglePasswordVisibility) {
-                            Image(systemName:passwordVisible ? "eye.slash" : "eye")
-                        }.buttonStyle(.borderless).help(passwordVisible ? L("隐藏密码") : L("验证加密密码后显示"))
-                            .accessibilityLabel(passwordVisible ? L("隐藏 SSH 密码") : L("显示 SSH 密码"))
-                    }
+                    ProtectedCredentialInput(title: L("SSH 密码"), placeholder: L("SSH 密码"), value: $password)
                 }
             }
             Toggle(L("保存主机"),isOn:$save)
@@ -278,8 +263,7 @@ struct ConnectSheet: View {
         }.textFieldStyle(.roundedBorder).padding(28).frame(width:490).background(Chrome.panel)
         }.frame(width:490).frame(maxHeight:700)
         .onAppear { if let credential = host.credential { password = credential.password; pem = credential.pem; passphrase = credential.passphrase; keyMode = !pem.isEmpty; remember = true } }
-        .onChange(of:keyMode) { _,_ in passwordVisible = false }
-        .onDisappear { passwordVisible = false; password = "";pem = "";passphrase = "" }
+        .onDisappear { password = "";pem = "";passphrase = "" }
     }
 }
 struct SessionPanel: View {
@@ -407,8 +391,8 @@ struct SyncSheet: View {
                 SyncField("Region") {TextField(L("存储区域"),text:$config.region)}
                 SyncField(L("目录前缀")) {TextField("PocketSSH",text:$config.prefix)}
             }
-            SyncKeyField(title: "Access Key", placeholder: L("访问密钥 ID"), value: $config.accessKey)
-            SyncKeyField(title: "Secret Key", placeholder: L("访问密钥"), value: $config.secretKey)
+            ProtectedKeyField(title: "Access Key", placeholder: L("访问密钥 ID"), value: $config.accessKey)
+            ProtectedKeyField(title: "Secret Key", placeholder: L("访问密钥"), value: $config.secretKey)
             DisclosureGroup(L("高级设置")) { TextField(L("Bucket（无法识别地址时填写，路径式访问）"),text:$config.bucket) }
             if !status.isEmpty {
                 Text(Localization.message(status)).font(.caption).foregroundStyle(Chrome.secondary).textSelection(.enabled)
@@ -435,10 +419,24 @@ struct SyncSheet: View {
         .onDisappear { config.accessKey = ""; config.secretKey = "" }
     }
 }
-private struct SyncKeyField: View {
+struct ProtectedKeyField: View {
     let title: String
     let placeholder: String
     @Binding var value: String
+    var multiline = false
+
+    var body: some View {
+        SyncField(title) {
+            ProtectedCredentialInput(title: title, placeholder: placeholder, value: $value, multiline: multiline)
+        }
+    }
+}
+
+struct ProtectedCredentialInput: View {
+    let title: String
+    let placeholder: String
+    @Binding var value: String
+    var multiline = false
     @State private var revealed = false
     @State private var copied = false
     @State private var failure = ""
@@ -473,28 +471,45 @@ private struct SyncKeyField: View {
     }
 
     var body: some View {
-        SyncField(title) {
-            HStack(spacing: 8) {
-                if revealed { TextField(placeholder, text: $value) }
-                else { SecureField(placeholder, text: $value) }
-                Button {
-                    if revealed { revealed = false }
-                    else { revealed = authorize(copy: false) }
-                } label: {
-                    Image(systemName: revealed ? "eye.slash" : "eye")
+        HStack(spacing: 8) {
+            if multiline {
+                // Keep the original line breaks out of single-line password controls.
+                if revealed {
+                    TextEditor(text: $value)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(height: 100)
+                } else {
+                    Text(value.isEmpty ? placeholder : "••••••••")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(L("粘贴")) {
+                        if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                            value = text
+                        }
+                    }
                 }
-                .help(revealed ? L("隐藏 {0}", title) : L("显示 {0}", title))
-                .accessibilityLabel(revealed ? L("隐藏 {0}", title) : L("显示 {0}", title))
-                .disabled(value.isEmpty && !revealed)
-                Button(action: copyKey) {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                }
-                .help(copied ? L("已复制") : L("复制 {0}", title))
-                .accessibilityLabel(copied ? L("已复制") : L("复制 {0}", title))
-                .disabled(value.isEmpty)
+            } else if revealed {
+                TextField(placeholder, text: $value)
+            } else {
+                SecureField(placeholder, text: $value)
             }
-            .buttonStyle(.borderless)
+            Button {
+                if revealed { revealed = false }
+                else { revealed = authorize(copy: false) }
+            } label: {
+                Image(systemName: revealed ? "eye.slash" : "eye")
+            }
+            .help(revealed ? L("隐藏 {0}", title) : L("显示 {0}", title))
+            .accessibilityLabel(revealed ? L("隐藏 {0}", title) : L("显示 {0}", title))
+            .disabled(value.isEmpty && !revealed)
+            Button(action: copyKey) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            }
+            .help(copied ? L("已复制") : L("复制 {0}", title))
+            .accessibilityLabel(copied ? L("已复制") : L("复制 {0}", title))
+            .disabled(value.isEmpty)
         }
+        .buttonStyle(.borderless)
         .task(id: revealed) {
             guard revealed else { return }
             try? await Task.sleep(for: .seconds(30))
@@ -596,8 +611,24 @@ private struct SyncField<Content:View>:View {
     }
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @ObservedObject private var prefs = AppPreferences.shared
+    @ObservedObject private var autoSync = AutoSync.shared
     var body: some Scene {
         Window("PocketSSH",id:"workspace") { UnlockedWorkspace().environment(\.locale,prefs.locale).preferredColorScheme(prefs.scheme).onAppear { prefs.apply() } }.defaultSize(width:1180,height:760)
+        .commands {
+            CommandGroup(after: .saveItem) {
+                Button(L("立即同步")) {
+                    guard autoSync.canSyncNow else { return }
+                    let notes = NoteBook.shared
+                    guard !notes.dirty || notes.save() else {
+                        WorkspaceModel.shared.message = notes.error
+                        return
+                    }
+                    autoSync.retry(reason: "手动")
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(!autoSync.canSyncNow)
+            }
+        }
         Settings { PreferencesView(workspace:WorkspaceModel.shared).environment(\.locale,prefs.locale) }
     }
 }

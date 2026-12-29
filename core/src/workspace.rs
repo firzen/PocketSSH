@@ -177,11 +177,13 @@ fn types<'a>(items: impl Iterator<Item = &'a Item>) -> Map<String, u32> {
     let mut supported: Map<_, _> = ["ssh", "postgres", "markdown"]
         .map(|s| (s.to_owned(), 1))
         .into();
-    if items
-        .into_iter()
-        .any(|i| i.data.get("attachmentKeys").is_some())
-    {
-        supported.insert("attachment".to_owned(), 1);
+    for item in items {
+        if item.kind == "authenticator" {
+            supported.insert("authenticator".into(), 1);
+        }
+        if item.data.get("attachmentKeys").is_some() {
+            supported.insert("attachment".into(), 1);
+        }
     }
     supported
 }
@@ -246,7 +248,12 @@ impl Item {
         self.revision = revision(&self.kind, &self.name, &self.group_id, &self.data);
     }
     fn native(&self, group: &str) -> Result<Value, String> {
-        if self.version != 1 || !matches!(self.kind.as_str(), "ssh" | "postgres" | "markdown") {
+        if self.version != 1
+            || !matches!(
+                self.kind.as_str(),
+                "ssh" | "postgres" | "markdown" | "authenticator"
+            )
+        {
             return Err(UPGRADE.into());
         }
         if !valid_id(&self.id)
@@ -268,6 +275,7 @@ impl Item {
             "ssh" => serde_json::from_value::<Host>(v.clone())
                 .map_err(|_| INVALID)?
                 .validate()?,
+            "authenticator" => crate::authenticator::validate(&v)?,
             "postgres" => {
                 if ["host", "user", "database"]
                     .iter()
@@ -330,7 +338,7 @@ pub fn workspace_deletion(r: &Value) -> Result<Value, String> {
     let mut receipts: Map<String, Set<String>> =
         serde_json::from_value(r["receipts"].clone()).map_err(|_| INVALID)?;
     let kind = r["kind"].as_str().ok_or(INVALID)?;
-    if !matches!(kind, "markdown" | "ssh" | "postgres") {
+    if !matches!(kind, "markdown" | "ssh" | "postgres" | "authenticator") {
         return Err(INVALID.into());
     }
     let (item, _) = Item::from_native(&r["item"], kind)?;
@@ -339,6 +347,11 @@ pub fn workspace_deletion(r: &Value) -> Result<Value, String> {
     }
     receipts.entry(item.id).or_default().insert(item.revision);
     Ok(json!({"receipts":receipts}))
+}
+
+fn empty_authenticators() -> &'static Vec<Value> {
+    static EMPTY: Vec<Value> = Vec::new();
+    &EMPTY
 }
 
 impl Snapshot {
@@ -377,8 +390,19 @@ impl Snapshot {
             ("hosts", "ssh"),
             ("postgres", "postgres"),
             ("notes", "markdown"),
+            ("authenticators", "authenticator"),
         ] {
-            for raw in r[field].as_array().ok_or(INVALID)? {
+            for raw in r[field]
+                .as_array()
+                .or_else(|| {
+                    if field == "authenticators" && r[field].is_null() {
+                        Some(empty_authenticators())
+                    } else {
+                        None
+                    }
+                })
+                .ok_or(INVALID)?
+            {
                 let (item, group) = Item::from_native(raw, kind)?;
                 groups.insert(group);
                 let id = item.id.clone();
@@ -413,7 +437,8 @@ impl Snapshot {
             groups: self.groups.iter().map(|g| g.name.clone()).collect(),
             ..Default::default()
         };
-        let (mut hosts, mut postgres, mut notes) = (vec![], vec![], vec![]);
+        let (mut hosts, mut postgres, mut notes, mut authenticators) =
+            (vec![], vec![], vec![], vec![]);
         for i in &self.items {
             if base
                 .items
@@ -427,11 +452,12 @@ impl Snapshot {
             match i.kind.as_str() {
                 "ssh" => hosts.push(native),
                 "postgres" => postgres.push(native),
+                "authenticator" => authenticators.push(native),
                 _ => notes.push(native),
             }
         }
         Ok(
-            json!({"hosts":hosts,"postgres":postgres,"notes":notes,"groups":base.groups,"workspaceBaseline":base}),
+            json!({"hosts":hosts,"postgres":postgres,"notes":notes,"authenticators":authenticators,"groups":base.groups,"workspaceBaseline":base}),
         )
     }
     fn merge(&self, remote: &Self, base: &Baseline) -> Result<Self, String> {
