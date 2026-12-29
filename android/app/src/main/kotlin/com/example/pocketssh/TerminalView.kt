@@ -156,14 +156,64 @@ class TerminalView(context: Context) : View(context) {
     }
     override fun onCheckIsTextEditor() = true
     override fun onCreateInputConnection(info: EditorInfo): InputConnection {
-        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-        info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
+        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        info.imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
         return object: BaseInputConnection(this,true) {
-            override fun commitText(text:CharSequence?,newCursorPosition:Int):Boolean { composing = "";text?.let { input(it.toString(),false,false) };invalidate();return true }
-            override fun setComposingText(text:CharSequence?,newCursorPosition:Int):Boolean { composing = text?.toString() ?: "";invalidate();return true }
+            // Some keyboards commit each Latin letter and then commit the whole
+            // candidate again when the user confirms it with a space.
+            private val committedLetters = StringBuilder()
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val value = text?.toString().orEmpty()
+                val word = value.trimEnd(' ')
+                val repeatedCandidate = composing.isEmpty() && word.length > 1 &&
+                    word == committedLetters.toString()
+                composing = ""
+                val outgoing = if (repeatedCandidate) value.substring(word.length) else value
+                if (outgoing.isNotEmpty()) input(outgoing, false, false)
+                if (value.length == 1 && value[0] in 'a'..'z' && committedLetters.length < 64) {
+                    committedLetters.append(value)
+                } else {
+                    committedLetters.clear()
+                }
+                invalidate()
+                return true
+            }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                committedLetters.clear()
+                composing = text?.toString().orEmpty()
+                invalidate()
+                return true
+            }
             override fun finishComposingText():Boolean { composing = "";invalidate();return true }
-            override fun deleteSurroundingText(beforeLength:Int,afterLength:Int):Boolean { repeat(beforeLength.coerceIn(0,100)) { input("\u007f",false,false) };repeat(afterLength.coerceIn(0,100)) { input("delete",true,false) };return true }
-            override fun sendKeyEvent(event:KeyEvent):Boolean { return if (event.action == KeyEvent.ACTION_DOWN) handleKey(event.keyCode,event) else true }
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
+                deleteBeforeCursor(beforeLength, afterLength, false)
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
+                deleteBeforeCursor(beforeLength, afterLength, true)
+
+            private fun deleteBeforeCursor(beforeLength: Int, afterLength: Int, codePoints: Boolean): Boolean {
+                if (beforeLength < 0 || afterLength < 0) return false
+                committedLetters.clear()
+                val pending = composing
+                val length = if (codePoints) pending.codePointCount(0, pending.length) else pending.length
+                val removed = beforeLength.coerceAtMost(length)
+                val end = if (codePoints) pending.offsetByCodePoints(pending.length, -removed)
+                    else pending.length - removed
+                composing = pending.substring(0, end)
+                if (removed > 0) invalidate()
+                repeat((beforeLength - removed).coerceAtMost(100)) { input("\u007f", false, false) }
+                if (composing.isEmpty()) {
+                    repeat(afterLength.coerceAtMost(100)) { input("delete", true, false) }
+                }
+                return true
+            }
+            override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (event.action != KeyEvent.ACTION_DOWN) return true
+                committedLetters.clear()
+                return handleKey(event.keyCode, event)
+            }
         }
     }
     private fun handleKey(code:Int,event:KeyEvent):Boolean {

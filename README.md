@@ -5,7 +5,7 @@
 <h1 align="center">PocketSSH</h1>
 <p align="center"><strong>A cross-platform SSH client that keeps connection data in sync.</strong></p>
 
-PocketSSH brings SSH terminals, PostgreSQL connections and Markdown notes into one workspace. [Version 0.7.4](https://github.com/firzen/PocketSSH/releases/tag/v0.7.4) for Android and macOS uses incremental workspace V4. Upgrade both devices before resuming edits. The Windows client is discontinued and no longer receives updates.
+PocketSSH brings SSH terminals, PostgreSQL connections and Markdown notes into one workspace. [Version 0.7.5](https://github.com/firzen/PocketSSH/releases/tag/v0.7.5) for Android and macOS uses incremental workspace V4. Upgrade both devices before resuming edits. The Windows client is discontinued and no longer receives updates.
 
 ## Highlights
 
@@ -47,6 +47,8 @@ Actual macOS connection and sync settings screens with English interface text. C
 - **macOS keyboard behavior:** the terminal gains focus after connecting. ⌘W closes the current session, with confirmation for active connections. Reopen a closed window from the Dock. Press Esc to close Settings.
 - **Appearance:** choose Light or Dark on macOS and Android; the choice is saved locally and also applies to the terminal. Adjust interface and terminal text sizes on macOS, and choose a terminal font. Source Code Pro is bundled and selected by default on both platforms. Android also offers Noto Sans Mono CJK SC, system monospace, and adjustable terminal text size.
 - **Languages:** English and Simplified Chinese. The default language follows the system automatically on first launch. Choose System default, English, or Simplified Chinese in macOS Settings → Appearance or Android Settings → Language; the choice is saved locally and takes effect immediately without disconnecting SSH sessions. Chinese language preferences use Chinese; other languages fall back to English. Host names, custom groups, credentials, and server output are never translated.
+
+Android 0.7.5 fixes repeated text when Baidu Input confirms an English candidate with Space in an SSH terminal. The keyboard still supports switching between Chinese and English.
 
 Android’s terminal shortcut row includes Esc, Tab, Ctrl-C, the Ctrl-A then D sequence, Enter, and arrow keys.
 
