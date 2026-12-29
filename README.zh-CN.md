@@ -8,6 +8,7 @@
 <p align="center">
   <a href="https://pocketssh.github.io/zh-CN/">项目主页</a> ·
   <a href="https://github.com/firzen/PocketSSH/releases/latest">下载 macOS 和 Android 版</a> ·
+  <a href="https://github.com/firzen/PocketSSH/releases/download/v0.9.1-windows-preview.1/PocketSSH-0.9.1-windows-x64-portable-preview.1.zip">Windows 绿色预览版</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#加密同步">加密同步</a> ·
   <a href="#从源码构建">从源码构建</a>
@@ -46,12 +47,13 @@ PocketSSH 把日常运维用到的工具放在一起。你可以按服务、客�
 
 ## 快速上手
 
-从 [GitHub Releases](https://github.com/firzen/PocketSSH/releases/latest) 选择安装包。各版本包含的功能以对应的发布说明为准。
+从 [GitHub Releases](https://github.com/firzen/PocketSSH/releases) 选择安装包。各版本包含的功能以对应的发布说明为准。
 
 | 平台 | 安装包 |
 | --- | --- |
 | macOS 14 及以上 | 根据芯片选择 Apple Silicon 或 Intel 版 ZIP。压缩包内含 `PocketSSH.app`，采用临时签名，未经 Apple 公证。 |
 | Android 8.0 及以上 | ARM64 APK，使用调试证书签名。更新时，包名和签名证书必须与原安装包一致。 |
+| Windows 11 x64 | [绿色预览版 ZIP](https://github.com/firzen/PocketSSH/releases/download/v0.9.1-windows-preview.1/PocketSSH-0.9.1-windows-x64-portable-preview.1.zip)，未签名。解压到可写目录，升级时保留程序旁的 `Data` 文件夹。 |
 
 下载后，请用发布页的 `SHA256SUMS.txt` 核对文件校验值。Android 更新时如提示签名不匹配，请保留原应用。卸载会有丢失本地数据的风险。[Windows 11 x64 绿色预览版](https://github.com/firzen/PocketSSH/releases/tag/v0.9.1-windows-preview.1)单独发布，尚未签名，实机验证仍在进行中。
 
