@@ -1,7 +1,13 @@
 use super::*;
 pub(super) fn error(e: &sqlx::Error) -> String {
     if let Some(db) = e.as_database_error() {
-        format!("MySQL SQLSTATE {}", db.code().as_deref().unwrap_or("HY000"))
+        format_server_error(
+            db.code().as_deref().unwrap_or("HY000"),
+            db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+                .map(|error| error.number())
+                .unwrap_or(0),
+            db.message(),
+        )
     } else if matches!(e, sqlx::Error::Tls(reason) if reason.to_string()=="server does not support TLS")
     {
         "服务器不支持 TLS".into()
@@ -11,6 +17,77 @@ pub(super) fn error(e: &sqlx::Error) -> String {
         "MySQL 连接失败".into()
     }
 }
+// Keep SQLSTATE first: callers use this prefix to distinguish query errors
+// from broken connections. Never expose arbitrary server messages: syntax and
+// constraint errors can echo SQL literals, passwords, or row values.
+fn format_server_error(state: &str, number: u16, message: &str) -> String {
+    let reason = match number {
+        1146 => "表或视图不存在，请刷新对象列表并检查表名",
+        1054 => "列不存在，请检查列名",
+        1049 => "数据库不存在，请检查数据库名",
+        1932 => "存储引擎找不到该表，请检查数据库表状态",
+        1045 => "身份验证失败，请检查用户名、密码和登录来源权限",
+        1044 => "没有访问该数据库的权限",
+        1142 | 1143 | 1227 => "权限不足，请检查账号权限",
+        1064 => "SQL 语法错误，请检查语句及服务器版本兼容性",
+        1062 => "唯一键冲突，写入值与现有数据重复",
+        1048 => "非空列不能写入 NULL",
+        1364 => "必填列缺少值且没有默认值",
+        1451 | 1452 => "外键约束冲突，请检查关联记录",
+        1290 | 1792 | 1836 => "服务器或事务限制了写入，请检查只读设置",
+        1205 => "等待锁超时，请稍后重试",
+        1213 => "事务发生死锁，请重试事务",
+        1317 => "查询已取消或中断",
+        3024 => "查询执行超时",
+        _ => match state {
+            "42S02" => "表或视图不存在",
+            "25006" => "当前事务为只读",
+            _ if state.starts_with("08") => "数据库连接中断，请重新连接",
+            _ => "数据库执行失败，请根据错误编号检查服务器错误说明",
+        },
+    };
+    let mut result = format!("MySQL SQLSTATE {state} · 错误 {number} · {reason}");
+    // These server errors contain object identifiers, not SQL or row values.
+    if matches!(number, 1146 | 1054 | 1049 | 1932) {
+        let detail: String = message
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .collect();
+        if !detail.is_empty() {
+            result.push_str(" · ");
+            result.push_str(&detail);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_server_error;
+
+    #[test]
+    fn missing_table_includes_reason_and_server_object() {
+        let result = format_server_error(
+            "42S02",
+            1146,
+            "Table 'inoerp.ext_test_case_line' doesn't exist",
+        );
+        assert!(result.starts_with("MySQL SQLSTATE 42S02 "));
+        assert!(result.contains("表或视图不存在"));
+        assert!(result.contains("inoerp.ext_test_case_line"));
+        assert!(result.contains("1146"));
+    }
+
+    #[test]
+    fn sensitive_server_messages_are_not_exposed() {
+        for number in [1045, 1064, 1062, 9999] {
+            let result = format_server_error("HY000", number, "sensitive SQL literal");
+            assert!(!result.contains("sensitive SQL literal"));
+        }
+    }
+}
+
 pub(super) async fn connect(
     opts: MySqlConnectOptions,
     writable: bool,

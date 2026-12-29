@@ -444,6 +444,7 @@ internal val englishCatalog = mapOf(
         "新建连接" to "New connection",
         "新建连接开始使用。主机凭据由系统安全存储保护。" to "Create a connection to get started. Host credentials are protected by system secure storage.",
         "新建连接（⌘N）" to "New connection (⌘N)",
+        "添加到" to "Add to",
         "新建项目" to "New Item",
         "新建项目（⌘N）" to "New Item (⌘N)",
         "无序列表" to "Bulleted list",

@@ -192,7 +192,8 @@ import SwiftUI
             } catch {
                 guard !closed else { return }
                 let detail = error.localizedDescription
-                let code = detail.split(separator:" ").last.map(String.init) ?? ""
+                let parts = detail.split(separator:" ")
+                let code = parts.count >= 3 && parts[1] == "SQLSTATE" ? String(parts[2]) : ""
                 let explanations = ["42601":L("SQL 语法错误"),"25006":L("当前事务为只读"),"57014":L("查询已取消或超时"),"42501":L("权限不足")]
                 let status = explanations[code].map { $0 + " · " + detail } ?? detail
                 if objectsOnly { objectMessage = status }

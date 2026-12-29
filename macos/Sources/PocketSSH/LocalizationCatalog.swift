@@ -442,6 +442,7 @@ let englishCatalog: [String: String] = [
         "新建连接": "New connection",
         "新建连接开始使用。主机凭据由系统安全存储保护。": "Create a connection to get started. Host credentials are protected by system secure storage.",
         "新建连接（⌘N）": "New connection (⌘N)",
+        "添加到": "Add to",
         "新建项目": "New Item",
         "新建项目（⌘N）": "New Item (⌘N)",
         "无序列表": "Bulleted list",

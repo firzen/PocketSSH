@@ -37,6 +37,7 @@ struct Workspace: View {
     @State private var searchCollapsed = Set<String>()
     @State private var index = WorkspaceIndex()
     @State private var showNew = false
+    @State private var pendingProject: (ProjectKind, String)?
     @FocusState private var searchFocused: Bool
     @FocusState private var treeFocused: Bool
     private var selectedHost:UUID? {
@@ -407,13 +408,6 @@ struct Workspace: View {
                 }.buttonStyle(.plain)
                     .keyboardShortcut("n")
                     .help(L("新建项目（⌘N）")).accessibilityLabel(L("新建项目"))
-                    .popover(isPresented:$showNew,arrowEdge:.bottom) {
-                        VStack(alignment:.leading,spacing:4) {
-                            Text(defaultGroup == "未分组" ? L("未分组") : defaultGroup)
-                                .font(.caption).foregroundStyle(Chrome.secondary).lineLimit(1).padding(.horizontal,8)
-                            projectMenu
-                        }.buttonStyle(ProjectActionStyle()).frame(width:184).padding(8)
-                    }
                 Menu {
                     Toggle(L("工作区显示详情"),isOn:Binding(get:{ !directoryMode },set:{ directoryMode = !$0 }))
                     Picker(L("工作区视图"),selection:$categoryView) {
@@ -677,7 +671,7 @@ struct Workspace: View {
                     Text(L("没有打开的项目")).font(.system(size:18 + prefs.interfaceSize))
                     Text(connections.isEmpty ? L("添加 SSH、PostgreSQL 或 Markdown 便签。") : L("双击左侧项目，或选中后按回车。")).font(.system(size:12 + prefs.interfaceSize)).foregroundStyle(Chrome.secondary)
                     if connections.isEmpty {
-                        Menu(L("新建项目")) { projectMenu }.fixedSize()
+                        Button(L("新建项目")) { showNew = true }.fixedSize()
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
@@ -706,8 +700,7 @@ struct Workspace: View {
                 Group {
                     if !sidebarVisible {
                         Button("") {
-                            sidebarVisible=true
-                            DispatchQueue.main.async { showNew=true }
+                            showNew = true
                         }.keyboardShortcut("n")
                     }
                     if currentNote == nil {
@@ -721,6 +714,17 @@ struct Workspace: View {
                         }.keyboardShortcut(KeyEquivalent(Character(String(number))))
                     }
                 }.hidden()
+            }
+            .sheet(isPresented:$showNew,onDismiss: {
+                guard let (kind, group) = pendingProject else { return }
+                pendingProject = nil
+                createProject(kind, group)
+            }) {
+                ProjectChooser(group:defaultGroup, groups:destinations, bundle:editorBundle,
+                               notesReady:book.ready, authReady:authenticatorsReady) { kind, group in
+                    pendingProject = (kind, group)
+                    showNew = false
+                }.preferredColorScheme(prefs.scheme)
             }
             .sheet(item:$notePrompt,onDismiss: { if let n = currentNote { editors[n.id]?.focus() } }) { prompt in
                 NoteForm(prompt:prompt,groups:destinations) { name,group in try savePrompt(prompt,name:name,group:group) }
@@ -846,6 +850,9 @@ private extension Workspace {
         if case .group(let group)=selection,projectGroups.contains(group) { return group }
         return connections.first { $0.id == selectedHost }?.group ?? "未分组"
     }
+    var editorBundle:Bundle {
+        Bundle.main.url(forResource:"PocketSSH_PocketSSH",withExtension:"bundle").flatMap { Bundle(url:$0) } ?? Bundle.module
+    }
     func prepareEditor(_ note:MarkdownNote,focus:Bool) {
         if editors[note.id] == nil || editors[note.id]?.generation != book.generation[note.id] {
             let bundle = Bundle.main.url(forResource:"PocketSSH_PocketSSH",withExtension:"bundle").flatMap { Bundle(url:$0) } ?? Bundle.module
@@ -926,17 +933,24 @@ private extension Workspace {
             }
         }
     }
-    @ViewBuilder func newItems(_ group:String,shortcuts:Bool = false) -> some View {
-        Button { showNew=false; authenticatorEditor=AuthenticatorProfile(group:group) } label: { Label(L("验证器"),systemImage:"number.circle") }.disabled(!authenticatorsReady)
-        Button { showNew=false; connecting = Host(name:"",address:"",user:"",port:22,group:group) } label: { HStack { Label(L("SSH 连接"),systemImage:"server.rack"); if shortcuts { Spacer(); Text("1").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("1"),modifiers:[]) : nil)
-        Button { showNew=false; postgresEditor = PostgresProfile(name:"",group:group == "未分组" ? "" : group,host:"",port:3306,user:"",database:"",engine:"mysql") } label: { Label("MySQL",systemImage:"cylinder") }
-        Button { showNew=false; postgresEditor = PostgresProfile(name:"",group:group == "未分组" ? "" : group,host:"",user:"",database:"") } label: { HStack { Label("PostgreSQL",systemImage:"cylinder"); if shortcuts { Spacer(); Text("2").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("2"),modifiers:[]) : nil)
-        Button { showNew=false; notePrompt = NotePrompt(group:group) } label: { HStack { Label(L("Markdown 便签"),systemImage:"note.text"); if shortcuts { Spacer(); Text("3").font(.caption.monospacedDigit()).foregroundStyle(Chrome.secondary) } } }.keyboardShortcut(shortcuts ? KeyboardShortcut(KeyEquivalent("3"),modifiers:[]) : nil).disabled(!book.ready)
+    @ViewBuilder func newItems(_ group:String) -> some View {
+        ForEach(ProjectKind.allCases.filter { $0 != .folder }, id: \.self) { kind in
+            Button { createProject(kind, group) } label: { Label(kind.title, systemImage:kind.icon) }
+                .disabled(!kind.enabled(notes:book.ready, auth:authenticatorsReady))
+        }
     }
-    @ViewBuilder var projectMenu: some View {
-        newItems(defaultGroup,shortcuts:showNew)
-        Divider()
-        Button { showNew=false; notePrompt = NotePrompt(group:"",folder:true) } label: { Label(L("新建分组"),systemImage:"folder.badge.plus") }.disabled(!book.ready)
+
+    private func createProject(_ kind:ProjectKind, _ group:String) {
+        guard kind.enabled(notes:book.ready, auth:authenticatorsReady) else { return }
+        switch kind {
+        case .ssh: connecting = Host(name:"",address:"",user:"",port:22,group:group)
+        case .mysql, .postgres:
+            postgresEditor = PostgresProfile(name:"",group:group == "未分组" ? "" : group,host:"",
+                port:kind == .mysql ? 3306 : 5432,user:"",database:"",engine:kind == .mysql ? "mysql" : "postgres")
+        case .note: notePrompt = NotePrompt(group:group)
+        case .auth: authenticatorEditor = AuthenticatorProfile(group:group)
+        case .folder: notePrompt = NotePrompt(group:"",folder:true)
+        }
     }
     func moveProject(_ value:String,to group:String) -> Bool {
         guard value.hasPrefix("pocketssh-item:"),let id = UUID(uuidString:String(value.dropFirst("pocketssh-item:".count))),

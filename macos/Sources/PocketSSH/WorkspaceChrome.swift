@@ -114,19 +114,3 @@ struct DelayedProgress: View {
         .onDisappear { visible = false }
     }
 }
-
-struct ProjectActionStyle:ButtonStyle {
-    func makeBody(configuration:Configuration) -> some View {
-        Row(configuration:configuration)
-    }
-    private struct Row:View {
-        let configuration:ButtonStyleConfiguration
-        @State private var hovered=false
-        var body:some View {
-            configuration.label.labelStyle(.titleAndIcon).frame(maxWidth:.infinity,alignment:.leading)
-                .padding(.horizontal,8).frame(height:30).contentShape(Rectangle())
-                .background(Chrome.mint.opacity(configuration.isPressed ? 0.26 : hovered ? 0.14 : 0),in:RoundedRectangle(cornerRadius:6))
-                .onHover { hovered=$0 }
-        }
-    }
-}
