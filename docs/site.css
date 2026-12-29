@@ -1,0 +1,15 @@
+:root{color-scheme:dark;font:17px/1.65 system-ui,sans-serif;background:#090f1d;color:#eef4ff}
+body{margin:auto;max-width:1120px;padding:0 clamp(18px,5vw,64px)}
+header,footer,nav{display:flex;align-items:center;gap:24px}
+header{justify-content:space-between;padding:24px 0;border-bottom:1px solid #27334e}
+a{color:#8edfff;text-underline-offset:.25em}a:focus-visible{outline:2px solid #8edfff;outline-offset:5px}
+.brand{font-size:1.35rem;font-weight:800;text-decoration:none;color:#fff}
+.intro{padding:clamp(35px,8vw,95px) 0 42px;max-width:800px}
+.platform{color:#8edfff;letter-spacing:.07em}
+h1,h2{line-height:1.15;margin:0}h1{font-size:clamp(2.5rem,7vw,5rem);letter-spacing:-.04em}
+p,figcaption{color:#bfcce4}.button{display:inline-block;background:#8edfff;color:#081427;padding:10px 20px;border-radius:8px;font-weight:750;text-decoration:none}
+img{display:block;width:100%;height:auto;border-radius:14px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:24px 0}
+article{border:1px solid #27334e;border-radius:12px;padding:20px;background:#111b2d}article p{margin-bottom:0}
+.detail{margin:60px 0;max-width:740px}figure{margin:0}figcaption{margin-top:10px;font-size:.9rem}
+footer{padding:25px 0;border-top:1px solid #27334e}
