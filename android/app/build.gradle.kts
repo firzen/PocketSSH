@@ -9,8 +9,8 @@ android {
         applicationId = "com.example.pocketssh"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "0.9.1"
+        versionCode = 32
+        versionName = "0.9.2"
         ndk { abiFilters += "arm64-v8a" }
     }
     sourceSets["main"].assets.srcDir("../../macos/Sources/PocketSSH/Resources/Editor")
