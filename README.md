@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://pocketssh.github.io/">Official website</a> ·
   <a href="https://github.com/firzen/PocketSSH/releases/latest">Download for macOS and Android</a> ·
-  <a href="https://github.com/firzen/PocketSSH/releases/download/v0.9.1-windows-preview.2/PocketSSH-0.9.1-windows-x64-portable-preview.2.zip">Windows portable preview</a> ·
+  <a href="https://github.com/firzen/PocketSSH/releases/download/v0.9.2-windows-preview.1/PocketSSH-0.9.2-windows-x64-portable-preview.1.zip">Windows portable preview</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="#encrypted-sync">Encrypted sync</a> ·
   <a href="#build-from-source">Build from source</a>
@@ -53,9 +53,9 @@ Choose a build from [GitHub Releases](https://github.com/firzen/PocketSSH/releas
 | --- | --- |
 | macOS 14 or later | Apple Silicon or Intel ZIP containing `PocketSSH.app`. Ad hoc signed and not notarized. |
 | Android 8.0 or later | ARM64 APK signed with a debug certificate. Updates require the same package name and signing certificate. |
-| Windows 11 x64 | [Portable preview ZIP](https://github.com/firzen/PocketSSH/releases/download/v0.9.1-windows-preview.2/PocketSSH-0.9.1-windows-x64-portable-preview.2.zip). Unsigned. Extract to a writable folder and keep the adjacent `Data` folder when updating. |
+| Windows 11 x64 | [Portable preview ZIP](https://github.com/firzen/PocketSSH/releases/download/v0.9.2-windows-preview.1/PocketSSH-0.9.2-windows-x64-portable-preview.1.zip). Unsigned. Extract to a writable folder and keep the adjacent `Data` folder when updating. |
 
-Check your download against the release’s `SHA256SUMS.txt`. On Android, keep the existing installation if an update reports a signature mismatch. Uninstalling can erase local data. The [Windows 11 x64 portable preview](https://github.com/firzen/PocketSSH/releases/tag/v0.9.1-windows-preview.2) is unsigned and still undergoing Windows validation.
+Check your download against the release’s `SHA256SUMS.txt`. On Android, keep the existing installation if an update reports a signature mismatch. Uninstalling can erase local data. The [Windows 11 x64 portable preview](https://github.com/firzen/PocketSSH/releases/tag/v0.9.2-windows-preview.1) is unsigned and still undergoing Windows validation.
 
 1. Open **Workspace** and use **+** to create a group for a service you manage.
 2. Add a **Markdown Note** with your usual checks. You can start here without a server or cloud account.

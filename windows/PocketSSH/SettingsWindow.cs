@@ -11,7 +11,7 @@ namespace PocketSSH;
 
 public sealed class SettingsWindow : Window
 {
-    private const string Releases = "https://github.com/firzen/PocketSSH/releases/latest";
+    private const string Releases = "https://github.com/firzen/PocketSSH/releases";
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(20) };
     private readonly StackPanel navigation = new() { Margin = new Thickness(10, 18, 10, 10) };
     private readonly TextBlock heading = new TextBlock() { FontWeight = FontWeights.Bold, Margin = new Thickness(22, 20, 22, 12) }.WithSize("TitleSize");
@@ -93,39 +93,67 @@ public sealed class SettingsWindow : Window
         var body = new StackPanel();
         var summary = new StackPanel();
         var version = Assembly.GetExecutingAssembly().GetName().Version;
-        summary.Children.Add(Ui.Heading("PocketSSH", Translate("版本", "Version") + " " + (version?.ToString(3) ?? "—"), "ssh"));
+        summary.Children.Add(Ui.Heading("PocketSSH", Translate("版本", "Version") + " " + (version == null ? "—" : $"{version.ToString(3)} · {Translate("预览版", "Preview")} {version.Revision}"), "ssh"));
         summary.Children.Add(Caption(Translate("在同一工作区管理 SSH、数据库、便签和验证器。")));
         body.Children.Add(PanelFor(summary));
         var updates = new StackPanel();
         updates.Children.Add(new TextBlock { Text = Translate("版本更新"), FontWeight = FontWeights.SemiBold }.WithSize("TitleSize"));
         updates.Children.Add(status);
         var actions = new WrapPanel(); actions.Children.Add(check); actions.Children.Add(download); updates.Children.Add(actions);
-        updates.Children.Add(Caption(Translate("更新检查通过 GitHub 获取正式发布版本，下载后手动安装。")));
+        updates.Children.Add(Caption(Translate("通过 GitHub 检查 Windows x64 版本。下载 ZIP 后手动解压。", "Check GitHub for Windows x64 releases. Download and extract the ZIP manually.")));
         body.Children.Add(PanelFor(updates));
         check.Click += async (_, _) => await CheckRelease(check, download, status);
-        download.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(Releases) { UseShellExecute = true }); } catch { status.Text = Translate("无法打开浏览器。"); } };
+        download.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(download.Tag as string ?? Releases) { UseShellExecute = true }); } catch { status.Text = Translate("无法打开浏览器。"); } };
         _ = CheckRelease(check, download, status);
         return body;
     }
-    internal static Version? ParseVersion(string value) => System.Text.RegularExpressions.Regex.IsMatch(value, @"^v?\d+\.\d+\.\d+(\.\d+)?$") && Version.TryParse(value.TrimStart('v'), out var version) ? version : null;
+    internal static (Version Version, string Tag)? LatestWindowsRelease(JsonElement releases)
+    {
+        (Version Version, string Tag)? latest = null;
+        foreach (var release in releases.EnumerateArray())
+        {
+            if (release.GetProperty("draft").GetBoolean()) continue;
+            var tag = release.GetProperty("tag_name").GetString() ?? "";
+            var match = System.Text.RegularExpressions.Regex.Match(tag, @"^v(\d+\.\d+\.\d+)(?:-windows-preview\.(\d+))?$");
+            if (!match.Success || !Version.TryParse(match.Groups[1].Value, out var version)) continue;
+            bool preview = match.Groups[2].Success;
+            if (preview != release.GetProperty("prerelease").GetBoolean()) continue;
+            int revision = int.MaxValue;
+            if (preview && (!int.TryParse(match.Groups[2].Value, out revision) || revision <= 0)) continue;
+            if (!release.GetProperty("assets").EnumerateArray().Any(asset =>
+                {
+                    var name = asset.GetProperty("name").GetString() ?? "";
+                    return name.Contains("-windows-x64-", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                })) continue;
+            var candidate = new Version(version.Major, version.Minor, version.Build, revision);
+            if (latest == null || candidate > latest.Value.Version) latest = (candidate, tag);
+        }
+        return latest;
+    }
     private async Task CheckRelease(Button check, Button download, TextBlock status)
     {
         if (!check.IsEnabled) return;
         check.IsEnabled = false; status.Text = Translate("正在检查更新…"); download.Content = Translate("查看发布页面");
+        download.Tag = null;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/firzen/PocketSSH/releases/latest");
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/firzen/PocketSSH/releases?per_page=100");
             request.Headers.UserAgent.ParseAdd("PocketSSH"); request.Headers.Accept.ParseAdd("application/vnd.github+json");
             using var response = await Client.SendAsync(request);
-            if (response.StatusCode == System.Net.HttpStatusCode.NotFound) { status.Text = Translate("暂未找到正式发布版本。"); return; }
             response.EnsureSuccessStatusCode();
-            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync()); var release = json.RootElement;
-            var tag = release.GetProperty("tag_name").GetString() ?? "";
-            var latest = ParseVersion(tag); var current = Assembly.GetExecutingAssembly().GetName().Version;
-            if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean() || latest is null || current is null) { status.Text = Translate("无法比较版本，请前往发布页面查看。"); return; }
-            // Assembly versions include a fourth component; release tags usually contain three.
-            var normalized = new Version(latest.Major, latest.Minor, Math.Max(0, latest.Build), Math.Max(0, latest.Revision));
-            if (normalized > current) { status.Text = Translate("发现新版本") + " · " + tag; download.Content = Translate("下载新版本"); }
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            if (LatestWindowsRelease(json.RootElement) is not { } latest)
+            {
+                status.Text = Translate("暂未找到 Windows x64 发布版本。", "No Windows x64 release found.");
+                return;
+            }
+            download.Tag = $"{Releases}/tag/{latest.Tag}";
+            var current = Assembly.GetExecutingAssembly().GetName().Version;
+            if (current != null && latest.Version > current)
+            {
+                status.Text = Translate("发现新版本") + " · " + latest.Tag;
+                download.Content = Translate("下载新版本");
+            }
             else status.Text = Translate("当前已是最新版本。");
         }
         catch { status.Text = Translate("检查更新失败，请稍后重试或前往发布页面。"); }

@@ -142,7 +142,7 @@ try {
     Invoke-Control '同步设置'
     $null = Wait-Element '使用 Cloudflare R2'
     Invoke-Control '关于 PocketSSH'
-    foreach ($name in @('版本 0.9.1','检查更新','查看发布页面')) { $null = Wait-Element $name }
+    foreach ($name in @('版本 0.9.2 · 预览版 1','检查更新','查看发布页面')) { $null = Wait-Element $name }
     if (-not (Test-Path (Join-Path $testPath 'workspace.enc'))) { throw 'Vault creation failed' }
     Write-Output 'PASS: WPF startup, encrypted vault creation, project grid, authenticator, database presets, settings and About'
 } finally {
