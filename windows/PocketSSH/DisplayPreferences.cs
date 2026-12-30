@@ -5,22 +5,6 @@ using System.Windows.Controls;
 using System.Windows.Media;
 namespace PocketSSH;
 
-internal sealed partial class Workspace
-{
-    public DisplayOptions Display { get; set; } = new();
-}
-internal sealed record DisplayOptions
-{
-    public bool SystemLanguage { get; set; }
-    public bool Categories { get; set; }
-    public bool Details { get; set; }
-    public bool Compact { get; set; }
-    public int FontSize { get; set; } = 13;
-    public string TerminalFont { get; set; } = "Source Code Pro";
-    public int TerminalSize { get; set; } = 15;
-    public bool ConfirmPaste { get; set; } = true;
-    public HashSet<string> Folds { get; set; } = [];
-}
 public partial class MainWindow
 {
     private event Action? PreferencesChanged;
@@ -134,6 +118,11 @@ public partial class MainWindow
         }
         if (appearance)
         {
+            Pick("语言", [Tr("跟随系统", "System"), "English", "简体中文", "繁體中文"], before.SystemLanguage ? 0 : workspace.English ? 1 : workspace.Traditional ? 3 : 2,
+                i => Apply(() => { workspace.Display = workspace.Display with { SystemLanguage = i == 0 }; workspace.English = i == 1; workspace.Traditional = i == 3; }, true));
+            form.Children.Add(SettingsWindow.Caption(Tr("语言切换立即生效，不会断开 SSH 会话。")));
+            root.Children.Add(SettingsWindow.PanelFor(form));
+            form = new StackPanel();
             var themes = new StackPanel();
             themes.Children.Add(new TextBlock { Text = Tr("配色", "Color scheme"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 10) });
             var choices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
@@ -144,8 +133,6 @@ public partial class MainWindow
                 choices.Children.Add(choice);
             }
             themes.Children.Add(choices); root.Children.Add(SettingsWindow.PanelFor(themes));
-            Pick("语言", [Tr("跟随系统", "System"), "English", "简体中文", "繁體中文"], before.SystemLanguage ? 0 : workspace.English ? 1 : workspace.Traditional ? 3 : 2,
-                i => Apply(() => { workspace.Display = workspace.Display with { SystemLanguage = i == 0 }; workspace.English = i == 1; workspace.Traditional = i == 3; }, true));
             Check("工作区显示详情", before.Details, v => Apply(() => workspace.Display = workspace.Display with { Details = v }));
             Pick("工作区视图", [Tr("分组视图", "Groups"), Tr("分类视图", "Categories")], before.Categories ? 1 : 0, i => Apply(() => workspace.Display = workspace.Display with { Categories = i == 1 }));
             Check("紧凑工具栏和数据库视图", before.Compact, v => Apply(() => workspace.Display = workspace.Display with { Compact = v }));
@@ -173,7 +160,7 @@ public partial class MainWindow
         root.Children.Add(SettingsWindow.PanelFor(form));
         var reset = ButtonFor(root, Tr("恢复默认", "Restore defaults"), () => Apply(() => workspace.Display = appearance
             ? workspace.Display with { FontSize = 13, Compact = false, Categories = false, Details = false }
-            : workspace.Display with { TerminalSize = 15, TerminalFont = "Source Code Pro" }, true));
+            : workspace.Display with { TerminalSize = DisplayOptions.DefaultTerminalSize, TerminalFont = "Source Code Pro" }, true));
         reset.HorizontalAlignment = HorizontalAlignment.Left;
         root.Children.Add(SettingsWindow.Caption(Tr("更改即时生效，仅保存在本机。", "Changes take effect immediately and stay on this device.")));
         return root;

@@ -28,13 +28,22 @@ internal sealed partial class Workspace
     public bool Light { get; set; }
     public bool Traditional { get; set; }
     public bool English { get; set; }
-    public int LockMinutes { get; set; } = 15;
     public string EditorMode { get; set; } = "live";
 }
 internal static partial class Vault
 {
-    internal static string DataFolder(string? testId) => Path.Combine(AppContext.BaseDirectory,
-        Guid.TryParseExact(testId, "N", out var smoke) ? "Smoke-" + smoke.ToString("N") : "Data");
+    internal static string DataFolder(string? testId) => ResolveDataFolder(AppContext.BaseDirectory, testId);
+
+    internal static string ResolveDataFolder(string appDirectory, string? testId)
+    {
+        var app = new DirectoryInfo(appDirectory);
+        // Flat builds use their executable directory. Packaged builds put the
+        // executable under App and mark it so both layouts share the same Data.
+        string root = app.Name.Equals("App", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(Path.Combine(app.FullName, ".pocketssh-portable")) && app.Parent is { } parent
+            ? parent.FullName : app.FullName;
+        return Path.Combine(root, Guid.TryParseExact(testId, "N", out var smoke) ? "Smoke-" + smoke.ToString("N") : "Data");
+    }
     internal static readonly string Folder = DataFolder(Environment.GetEnvironmentVariable("POCKETSSH_SMOKE_ID"));
     private static readonly string FileName = Path.Combine(Folder, "workspace.enc");
 
@@ -81,13 +90,14 @@ internal static partial class Vault
         return clear;
     }
     private static string Wrap(string password) => Core.Call(new { op = "vault_encrypt", password, bytes = Convert.ToBase64String(key) }).GetProperty("bytes").GetString()!;
-    public static Workspace Unlock(string password)
+    public static Workspace Unlock(string password, DisplayOptions? initialDisplay = null)
     {
         if (!Exists)
         {
             key = RandomNumberGenerator.GetBytes(32);
             envelope = Wrap(password);
             var fresh = new Workspace();
+            if (initialDisplay != null) fresh.Display = initialDisplay;
             Password = password;
             Save(fresh);
             return fresh;

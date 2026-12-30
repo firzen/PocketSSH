@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$package = Join-Path (Split-Path $PSScriptRoot -Parent) 'build/windows/PocketSSH'
+$package = Join-Path (Split-Path $PSScriptRoot -Parent) 'build/windows/portable/PocketSSH'
+$app = Join-Path $package 'App'
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -10,7 +11,7 @@ public static class PocketNativeSmoke {
     [DllImport("pocketssh_core", CallingConvention=CallingConvention.Cdecl)] public static extern void pocketssh_free(IntPtr pointer);
 }
 '@
-if (-not [PocketNativeSmoke]::SetDllDirectory($package)) { throw 'Cannot configure the native DLL path' }
+if (-not [PocketNativeSmoke]::SetDllDirectory($app)) { throw 'Cannot configure the native DLL path' }
 $pointer = [PocketNativeSmoke]::pocketssh_call('{"op":"wait_changes","after":0,"timeout_ms":1}')
 if ($pointer -eq [IntPtr]::Zero) { throw 'Rust core returned a null pointer' }
 try {
@@ -19,8 +20,8 @@ try {
 } finally { [PocketNativeSmoke]::pocketssh_free($pointer) }
 Write-Output 'PASS: packaged Rust DLL loads and responds through C ABI'
 
-foreach ($file in @('Editor/editor.js','Editor/editor.css','Editor/index.html','WebView2Loader.dll','zxing.dll','ICSharpCode.AvalonEdit.dll')) {
-    if (-not (Test-Path (Join-Path $package $file))) { throw "Missing $file" }
+foreach ($file in @('.pocketssh-portable','PocketSSH.exe','Editor/editor.js','Editor/editor.css','Editor/index.html','WebView2Loader.dll','zxing.dll','ICSharpCode.AvalonEdit.dll')) {
+    if (-not (Test-Path (Join-Path $app $file))) { throw "Missing $file" }
 }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -58,9 +59,21 @@ $runId = [Guid]::NewGuid().ToString('N')
 $testPath = Join-Path $package "Smoke-$runId"
 if (Test-Path -LiteralPath $testPath) { throw 'Smoke directory must not already exist' }
 $env:POCKETSSH_SMOKE_ID = $runId
-$process = Start-Process (Join-Path $package 'PocketSSH.exe') -PassThru
-Remove-Item Env:POCKETSSH_SMOKE_ID
+$launcher = $null
+$process = $null
 try {
+    try { $launcher = Start-Process (Join-Path $package 'PocketSSH.exe') -PassThru }
+    finally { Remove-Item Env:POCKETSSH_SMOKE_ID }
+    $deadline = (Get-Date).AddSeconds(25)
+    do {
+        $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($launcher.Id)" |
+            Where-Object { $_.ExecutablePath -eq (Join-Path $app 'PocketSSH.exe') } | Select-Object -First 1
+        if ($child) { $process = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue }
+        if ($process) { break }
+        if ($launcher.HasExited) { throw 'Launcher exited before starting the application' }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
+    if (-not $process) { throw 'Launcher did not start App/PocketSSH.exe' }
     $null = Wait-Element '创建加密工作区'
     $secret = [Guid]::NewGuid().ToString('N')
     $passwords = (Wait-Element '创建').Current.ProcessId
@@ -133,6 +146,10 @@ try {
     if (-not (Test-Path (Join-Path $testPath 'workspace.enc'))) { throw 'Vault creation failed' }
     Write-Output 'PASS: WPF startup, encrypted vault creation, project grid, authenticator, database presets, settings and About'
 } finally {
-    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+    if ($process -and -not $process.HasExited) {
+        Stop-Process -Id $process.Id -Force
+        $null = $process.WaitForExit(5000)
+    }
+    if ($launcher -and -not $launcher.HasExited) { Stop-Process -Id $launcher.Id -Force }
     if (Test-Path $testPath) { Remove-Item -Recurse -Force -LiteralPath $testPath }
 }

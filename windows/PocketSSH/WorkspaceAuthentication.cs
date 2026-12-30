@@ -81,10 +81,11 @@ public partial class MainWindow
                 else if (startup)
                 {
                     bool auto = remember.IsChecked == true;
+                    var initialDisplay = workspace.Display;
                     workspace = await Task.Run(() =>
                     {
                         if (create) Vault.Remembered = auto;
-                        var opened = Vault.Unlock(input);
+                        var opened = Vault.Unlock(input, create ? initialDisplay : null);
                         if (Vault.Remembered != auto)
                         {
                             Vault.Remembered = auto;

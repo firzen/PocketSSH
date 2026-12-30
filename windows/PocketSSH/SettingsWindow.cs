@@ -24,13 +24,14 @@ public sealed class SettingsWindow : Window
     internal Func<System.Text.Json.Nodes.JsonObject>? ReadSyncDraft { get; set; }
     internal void Relabel()
     {
+        if (Owner != null) Language = Owner.Language;
         Array.Clear(pages);
         SelectPage(section, true);
     }
     internal bool Busy { set { navigation.IsEnabled = !value; } }
     internal SettingsWindow(Window owner, Func<int, FrameworkElement> page)
     {
-        create = page; Owner = owner; Width = 744; Height = 662;
+        create = page; Owner = owner; Language = owner.Language; Width = 712; Height = 648;
         MaxHeight = SystemParameters.WorkArea.Height * .94; MaxWidth = SystemParameters.WorkArea.Width * .96;
         MinHeight = Math.Min(400, MaxHeight); MinWidth = Math.Min(650, MaxWidth);
         ShowInTaskbar = false; WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -56,7 +57,7 @@ public sealed class SettingsWindow : Window
             content.ScrollToTop();
         }
         heading.Text = Translate(labels[selected]);
-        Title = Translate("设置") + " · " + heading.Text;
+        Title = "PocketSSH · " + Translate("设置");
         navigation.Children.Clear();
         navigation.Children.Add(new TextBlock { Text = Translate("设置"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(10, 0, 0, 14) }.WithSize("TitleSize"));
         for (int i = 0; i < labels.Length; i++)

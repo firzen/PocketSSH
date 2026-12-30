@@ -76,6 +76,8 @@ Windows 本机或虚拟机承担输入法、终端、DPI、剪贴板和升级测
 
 下载或复制整个 PocketSSH-windows-x64-preview.zip，解压到独立目录并运行 PocketSSH.exe。自包含 .NET 运行时。首次启动设置解锁密码。绿色版资料保存在 PocketSSH.exe 旁的 Data 目录，使用当前账户的 DPAPI 和由密码保护的数据密钥。解压到可写目录，更新前退出并备份 Data。不会自动导入旧资料，详见[绿色版使用说明](../../windows/PocketSSH/Portable.txt)。未签名，尚未发布正式版本。
 
+新版压缩包根目录放置 PocketSSH.exe 启动器和 Portable.txt。应用、运行库、编辑器和字体放在 App 子目录，首次运行仍在根目录创建 Data。从旧平铺版升级时，退出旧程序后将新版解压到新目录，再复制整个 Data 到新版根目录。Windows 打包脚本的本地烟测目录为 build/windows/portable/PocketSSH。
+
 详见 [Windows 与 macOS 审计及整改复核](windows-macos-parity-audit.md)。
 
 ### 已接入的操作

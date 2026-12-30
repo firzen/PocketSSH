@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Threading;
 namespace PocketSSH;
 
 public partial class MainWindow
@@ -55,36 +54,25 @@ public partial class MainWindow
         }
         root.Visibility = Visibility.Visible;
         foreach (var cover in covers) cover.Visibility = Visibility.Visible;
-        locked = false; lastInput = DateTime.UtcNow;
+        locked = false;
         unlockSignal?.TrySetResult();
         unlockSignal = null;
         if (workspace.Notes.Count > 0) WarmEditor();
     }
-    private DateTime lastInput = DateTime.UtcNow;
-    private void StartLockTimer()
-    {
-        void Input(object sender, PreProcessInputEventArgs e)
-        {
-            if (e.StagingItem.Input is KeyEventArgs or MouseButtonEventArgs or MouseWheelEventArgs or TextCompositionEventArgs) lastInput = DateTime.UtcNow;
-        }
-        InputManager.Current.PreProcessInput += Input;
-        var idle = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        idle.Tick += (_, _) => { if (!locked && !syncExitPending && !changingPassword && workspace.LockMinutes > 0 && DateTime.UtcNow - lastInput >= TimeSpan.FromMinutes(workspace.LockMinutes)) LockWorkspace(); };
-        idle.Start();
-        Closed += (_, _) => { idle.Stop(); InputManager.Current.PreProcessInput -= Input; };
-    }
     internal string Tr(string label) => Localization.Translate(label);
     internal string Tr(string label, string fallbackEnglish) => Localization.Translate(label, fallbackEnglish);
-    private void ApplyPreferences()
+    private void ApplyLanguage()
     {
         if (workspace.Display.SystemLanguage)
-        {
-            var culture = System.Globalization.CultureInfo.CurrentUICulture;
-            workspace.English = culture.TwoLetterISOLanguageName != "zh";
-            workspace.Traditional = culture.Name is "zh-TW" or "zh-HK" or "zh-MO" or "zh-Hant";
-        }
+            (workspace.English, workspace.Traditional) = Localization.SystemLanguage(System.Globalization.CultureInfo.CurrentUICulture);
         Localization.UseEnglish = workspace.English;
         Localization.UseTraditional = workspace.Traditional;
+        Language = System.Windows.Markup.XmlLanguage.GetLanguage(workspace.English ? "en-US" : workspace.Traditional ? "zh-TW" : "zh-CN");
+    }
+
+    private void ApplyPreferences()
+    {
+        ApplyLanguage();
 #pragma warning disable WPF0001
         Application.Current.ThemeMode = workspace.Light ? ThemeMode.Light : ThemeMode.Dark;
 #pragma warning restore WPF0001

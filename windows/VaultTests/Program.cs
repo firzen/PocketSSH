@@ -27,6 +27,12 @@ internal static partial class Vault
         Check(!Directory.Exists(Folder));
         try
         {
+            var fakeApp = Path.Combine(Folder, "App");
+            Directory.CreateDirectory(fakeApp);
+            Check(ResolveDataFolder(fakeApp, null) == Path.Combine(fakeApp, "Data"));
+            File.WriteAllText(Path.Combine(fakeApp, ".pocketssh-portable"), "");
+            Check(ResolveDataFolder(fakeApp, null) == Path.Combine(Folder, "Data"));
+            Check(ResolveDataFolder(fakeApp, profile) == Path.Combine(Folder, "Smoke-" + profile));
             using (var lease = OpenFolder())
             {
                 try { using var other = OpenFolder(); throw new Exception("Duplicate writer"); }

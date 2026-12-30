@@ -12,6 +12,14 @@ internal static class Localization
     public static bool UseEnglish { get; set; }
     public static bool UseTraditional { get; set; }
 
+    internal static (bool English, bool Traditional) SystemLanguage(System.Globalization.CultureInfo culture)
+    {
+        if (culture.TwoLetterISOLanguageName != "zh") return (true, false);
+        for (var candidate = culture; candidate.Name.Length > 0; candidate = candidate.Parent)
+            if (candidate.Name is "zh-Hant" or "zh-TW" or "zh-HK" or "zh-MO") return (false, true);
+        return (false, false);
+    }
+
     private static Dictionary<string, string> LoadCatalog()
     {
         using var resource = typeof(Localization).Assembly.GetManifestResourceStream("en.json")!;

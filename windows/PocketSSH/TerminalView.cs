@@ -16,7 +16,7 @@ internal sealed partial class TerminalView : Canvas
     public void Disconnect() { if (Closed) return; Core.Call(new { op = "close", id = Session }); Closed = true; LastError = null; StatusChanged?.Invoke(); InvalidateVisual(); }
     public ulong Revision { get; private set; }
     public JsonElement Frame { get; private set; }
-    private int fontPoints = 15;
+    private int fontPoints = DisplayOptions.DefaultTerminalSize;
     private double fontSize => Typography.TerminalDip(fontPoints);
     private Typeface typeface = new("Consolas");
     private Typeface bold = new("Consolas");
@@ -68,7 +68,7 @@ internal sealed partial class TerminalView : Canvas
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.Auto);
         Session = session; Focusable = true; ClipToBounds = true;
         InitializeInput();
-        Configure("Source Code Pro", 15, true);
+        Configure("Source Code Pro", DisplayOptions.DefaultTerminalSize, true);
         PreviewKeyDown += KeyInput;
         MouseLeftButtonDown += (_, e) =>
         {
@@ -179,7 +179,7 @@ internal sealed partial class TerminalView : Canvas
         if (e.Key == Key.ImeProcessed || composing) return;
         if (modifiers == ModifierKeys.Control && e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract or Key.D0 or Key.NumPad0)
         {
-            int next = e.Key is Key.D0 or Key.NumPad0 ? 15 : Math.Clamp(fontPoints + (e.Key is Key.OemPlus or Key.Add ? 1 : -1), 8, 36);
+            int next = e.Key is Key.D0 or Key.NumPad0 ? DisplayOptions.DefaultTerminalSize : Math.Clamp(fontPoints + (e.Key is Key.OemPlus or Key.Add ? 1 : -1), 8, 36);
             Configure(fontName, next, confirmPaste, light);
             ZoomChanged?.Invoke(next);
             InvalidateVisual(); e.Handled = true; return;

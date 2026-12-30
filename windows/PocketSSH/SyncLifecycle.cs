@@ -12,7 +12,7 @@ public partial class MainWindow
         if (changingPassword || locked || syncing) throw new InvalidOperationException(Tr("正在同步"));
         changingPassword = true;
         try { await RotatePassword(password, owner); }
-        finally { changingPassword = false; lastInput = DateTime.UtcNow; }
+        finally { changingPassword = false; }
     }
 
     private async Task RotatePassword(string password, Window owner)

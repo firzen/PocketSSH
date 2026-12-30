@@ -2,6 +2,11 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 namespace PocketSSH;
 
+internal sealed class CoreFailure(string message, bool rebuildSuggested) : InvalidOperationException(message)
+{
+    public bool RebuildSuggested { get; } = rebuildSuggested;
+}
+
 internal static class Core
 {
     [DllImport("pocketssh_core", CallingConvention = CallingConvention.Cdecl)]
@@ -17,7 +22,8 @@ internal static class Core
             using var doc = JsonDocument.Parse(Marshal.PtrToStringUTF8(pointer) ?? "{}");
             var root = doc.RootElement;
             if (!root.GetProperty("ok").GetBoolean())
-                throw new InvalidOperationException(root.GetProperty("error").GetString());
+                throw new CoreFailure(root.GetProperty("error").GetString() ?? "核心未返回结果",
+                    root.TryGetProperty("rebuildSuggested", out var suggested) && suggested.ValueKind == JsonValueKind.True);
             return root.GetProperty("data").Clone();
         }
         finally { pocketssh_free(pointer); }

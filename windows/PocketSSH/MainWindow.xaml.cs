@@ -31,10 +31,13 @@ public partial class MainWindow : Window
         InitializeComponent();
         Loaded += (_, _) =>
         {
+            // The UI automation smoke test uses fixed Simplified Chinese labels.
+            workspace.Display.SystemLanguage = Vault.Folder == Vault.DataFolder(null);
+            ApplyLanguage();
             var auto = Vault.TryAutoUnlock();
             if (auto != null) workspace = auto;
             else if (!UnlockWorkspace()) { Close(); return; }
-            ready = true; InitSidebar(); RestoreLayout(); ApplyPreferences(); RefreshHosts(); InitSync(); StartLockTimer();
+            ready = true; InitSidebar(); RestoreLayout(); ApplyPreferences(); RefreshHosts(); InitSync();
             if (workspace.Notes.Count > 0) WarmEditor();
         };
         Activated += (_, _) => CheckTextScale();
@@ -135,7 +138,7 @@ public partial class MainWindow : Window
             var heading = new StackPanel { Orientation = Orientation.Horizontal };
             var mark = new TextBlock { Text = "○", FontSize = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
             mark.SetResourceReference(TextBlock.ForegroundProperty, "Accent"); heading.Children.Add(mark); heading.Children.Add(Ui.Icon("ssh", 15)); heading.Children.Add(new TextBlock { Text = host.name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
-            var close = new Button { Content = "×", Padding = new Thickness(8, 0, 0, 0), ToolTip = "关闭会话（Ctrl+Shift+W）" }; close.Click += (_, _) => CloseTab(tab); heading.Children.Add(close);
+            var close = new Button { Content = "×", Padding = new Thickness(8, 0, 0, 0), ToolTip = Tr("关闭会话（Ctrl+Shift+W）") }; close.Click += (_, _) => CloseTab(tab); heading.Children.Add(close);
             tab.Header = heading; tab.Tag = terminal; tab.Content = SessionPanel(terminal, host with { credential = null }); ConfigureTab(tab); EnableReorder(tab);
             if (replacing?.Tag is TerminalView previous && Tabs.Items.Contains(replacing))
             {

@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../PocketSSH/Vault.cs;../PocketSSH/VaultBodies.cs;../PocketSSH/Core.cs"/>
+    <Compile Include="../PocketSSH/DisplayOptions.cs;../PocketSSH/Vault.cs;../PocketSSH/VaultBodies.cs;../PocketSSH/Core.cs"/>
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>
 </Project>
