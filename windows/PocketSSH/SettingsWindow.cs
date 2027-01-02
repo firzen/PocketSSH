@@ -93,7 +93,7 @@ public sealed class SettingsWindow : Window
         var body = new StackPanel();
         var summary = new StackPanel();
         var version = Assembly.GetExecutingAssembly().GetName().Version;
-        summary.Children.Add(Ui.Heading("PocketSSH", Translate("版本", "Version") + " " + (version == null ? "—" : $"{version.ToString(3)} · {Translate("预览版", "Preview")} {version.Revision}"), "ssh"));
+        summary.Children.Add(Ui.Heading("PocketSSH", Translate("版本", "Version") + " " + (version == null ? "—" : version.ToString(3)), "ssh"));
         summary.Children.Add(Caption(Translate("在同一工作区管理 SSH、数据库、便签和验证器。")));
         body.Children.Add(PanelFor(summary));
         var updates = new StackPanel();
@@ -149,7 +149,7 @@ public sealed class SettingsWindow : Window
             }
             download.Tag = $"{Releases}/tag/{latest.Tag}";
             var current = Assembly.GetExecutingAssembly().GetName().Version;
-            if (current != null && latest.Version > current)
+            if (current != null && new Version(latest.Version.Major, latest.Version.Minor, latest.Version.Build) > new Version(current.Major, current.Minor, current.Build))
             {
                 status.Text = Translate("发现新版本") + " · " + latest.Tag;
                 download.Content = Translate("下载新版本");
