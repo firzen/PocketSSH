@@ -12,13 +12,117 @@ import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
+// A fresh, single-use page. Only the active editor can resolve attachments.
+internal class NotePage(private val owner:Activity, private val light:Boolean) {
+    val paper=if(light) android.graphics.Color.WHITE else 0xff121920.toInt()
+    val web=WebView(owner)
+    private val origin="https://appassets.androidplatform.net/"
+    private val handler=Handler(Looper.getMainLooper())
+    private var receive:((String,String)->Unit)?=null
+    @Volatile private var attachment:((String)->Pair<NoteImages,String>?)?=null
+    private var prepared=false
+    private var disposed=false
+
+    inner class Bridge {
+        @JavascriptInterface fun send(type:String,value:String) {
+            handler.post {
+                if(disposed) return@post
+                val target=receive
+                if(target!=null) target(type,value)
+                else if(type=="ready") {
+                    web.evaluateJavascript("notes.prepare()",null)
+                    prepared=true
+                }
+            }
+        }
+    }
+    private val client=object:WebViewClient() {
+        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=true
+        override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse? {
+            val url=request.url.toString()
+            fun blocked()=WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(byteArrayOf()))
+            if(!url.startsWith(origin)) return if(request.url.scheme=="https" && !request.isForMainFrame) null else blocked()
+            return try {
+                when(val path=url.removePrefix(origin)) {
+                    "index.html" -> {
+                        val page=owner.assets.open(path).bufferedReader().use { it.readText() }
+                            .replace("<html>",if(light) """<html class="light">""" else "<html>")
+                            .replace("<body>","""<body class="phone ime-closed" style="background:var(--paper)">""")
+                            .replace("<head>","""<head><meta name="viewport" content="width=device-width, initial-scale=1">""")
+                        WebResourceResponse("text/html","utf-8",page.byteInputStream())
+                    }
+                    "editor.css" -> WebResourceResponse("text/css","utf-8",owner.assets.open(path))
+                    "editor.js" -> {
+                        val bridge="window.webkit={messageHandlers:{note:{postMessage:({type,value})=>PocketAndroid.send(type,String(value))}}};\n"
+                        WebResourceResponse("application/javascript","utf-8",java.io.SequenceInputStream(bridge.byteInputStream(),owner.assets.open(path)))
+                    }
+                    else -> {
+                        if(!path.startsWith("images/")) return blocked()
+                        val id=path.removePrefix("images/")
+                        val (images,key)=attachment?.invoke(id) ?: return blocked()
+                        val bytes=images.load(id,key)
+                        WebResourceResponse(images.type(bytes),null,bytes.inputStream())
+                    }
+                }
+            } catch(_:Exception) { blocked() }
+        }
+    }
+    init {
+        // Reserve the final layout without exposing the empty standby document.
+        web.setBackgroundColor(paper)
+        web.visibility=View.INVISIBLE
+        web.settings.apply { allowFileAccess=false;allowContentAccess=false;cacheMode=WebSettings.LOAD_NO_CACHE;javaScriptEnabled=true }
+        web.addJavascriptInterface(Bridge(),"PocketAndroid")
+        web.webViewClient=client
+        web.loadUrl(origin+"index.html")
+    }
+    fun bind(resolve:(String)->Pair<NoteImages,String>?,listener:(String,String)->Unit) {
+        check(receive==null && !disposed)
+        attachment=resolve
+        receive=listener
+        if(prepared) listener("ready","true")
+    }
+    fun showDocument(script:String,onFailure:()->Unit) {
+        web.evaluateJavascript("$script;true") { result ->
+            if(disposed) return@evaluateJavascript
+            if(result!="true") {
+                onFailure()
+                return@evaluateJavascript
+            }
+            // A preloaded page can be bound before showPage attaches its view.
+            // Wait for the compositor, not just the JavaScript completion.
+            web.post {
+                if(disposed) return@post
+                val reveal=Runnable { if(!disposed) web.visibility=View.VISIBLE }
+                // A tab detached mid-frame may not receive its callback.
+                handler.postDelayed(reveal,1000)
+                web.postVisualStateCallback(1L,object:WebView.VisualStateCallback() {
+                    override fun onComplete(requestId:Long) {
+                        handler.removeCallbacks(reveal)
+                        reveal.run()
+                    }
+                })
+            }
+        }
+    }
+    fun destroy() {
+        disposed=true
+        receive=null
+        attachment=null
+        handler.removeCallbacksAndMessages(null)
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.removeJavascriptInterface("PocketAndroid")
+        web.destroy()
+    }
+}
+
 internal class NoteEditor(
     private val owner:Activity,private var note:JSONObject,private val images:NoteImages,
-    private val existing:Map<String,String>,private val light:Boolean,
+    private val page:NotePage,private val existing:Map<String,String>,private val light:Boolean,
     private val commit:(JSONObject)->Unit,private val picking:(NoteEditor)->Unit,private val closed:()->Unit
 ) {
     val id = note.getString("id")
-    private val web=WebView(owner)
+    private val web=page.web
     private val handler=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
     private val keys=ConcurrentHashMap<String,String>()
@@ -31,7 +135,6 @@ internal class NoteEditor(
     private var disposed=false
     private var ready=false
     private var mode="live"
-    private val origin="https://appassets.androidplatform.net/"
     private val autosave=Runnable { save() }
     private fun toast(text:String)=Toast.makeText(owner,text,Toast.LENGTH_SHORT).show()
     private fun js(script:String) { if(!disposed) web.evaluateJavascript(script,null) }
@@ -49,6 +152,9 @@ internal class NoteEditor(
             .put("undo",L("撤销"))
             .put("redo",L("重做"))
             .put("clear",L("清除格式"))
+            .put("outline",L("文档大纲"))
+            .put("closeOutline",L("关闭大纲"))
+            .put("noHeadings",L("本文档没有标题"))
             .put("heading",L("标题"))
             .put("paragraph",L("正文"))
             .put("bold",L("粗体"))
@@ -179,67 +285,37 @@ internal class NoteEditor(
             }
         }
     }
-    inner class Bridge {
-        @JavascriptInterface fun send(type:String,value:String) {
-            handler.post {
-                if(disposed) return@post
-                when(type) {
-                    "ready" -> if(!ready) {
-                        val start=options().put("text",draft).put("position",JSONArray(listOf(0,0,0)))
-                        js("notes.start($start)")
-                        ready=true
-                        updateKeyboardState()
-                    }
-                    "edit" -> update(value)
-                    "save" -> save()
-                    "noteTools" -> {
-                        toolsVisible=value=="true"
-                        updateChrome()
-                    }
-                    "hideKeyboard" -> (owner.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
-                        .hideSoftInputFromWindow(web.windowToken,0)
-                    "copy" -> (owner.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                        .setPrimaryClip(ClipData.newPlainText("Markdown",value))
-                    "link" -> if(Uri.parse(value).scheme in listOf("https","http"))
-                        runCatching { owner.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(value))) }
-                    "pickImage" -> if(ready) {
-                        picking(this@NoteEditor)
-                        owner.startActivityForResult(
-                        Intent(Intent.ACTION_OPEN_DOCUMENT).apply { this.type="image/*";addCategory(Intent.CATEGORY_OPENABLE) },82)
-                    }
-                    "image" -> insert { decode(value) }
-                    "tableError" -> toast(L("请将光标放在可编辑的表格单元格中"))
-                    "imageError" -> toast(L("请选择有效图片，单张不超过 16 MiB"))
+    private fun receive(type:String,value:String) {
+        if(disposed) return
+        when(type) {
+            "ready" -> if(!ready) {
+                val start=options().put("text",draft).put("position",JSONArray(listOf(0,0,0)))
+                page.showDocument("document.body.classList.toggle('ime-closed',${!keyboardVisible});notes.start($start)") {
+                    ready=false
+                    toast(L("编辑器加载失败"))
                 }
+                ready=true
             }
-        }
-    }
-    private val client=object:WebViewClient() {
-        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=true
-        override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse? {
-            val url=request.url.toString()
-            fun blocked()=WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(byteArrayOf()))
-            if(!url.startsWith(origin)) return if(request.url.scheme=="https" && !request.isForMainFrame) null else blocked()
-            return try {
-                when(val path=url.removePrefix(origin)) {
-                    "index.html" -> {
-                        val page=owner.assets.open(path).bufferedReader().use { it.readText() }
-                            .replace("<head>","""<head><meta name="viewport" content="width=device-width, initial-scale=1">""")
-                        WebResourceResponse("text/html","utf-8",page.byteInputStream())
-                    }
-                    "editor.css" -> WebResourceResponse("text/css","utf-8",owner.assets.open(path))
-                    "editor.js" -> {
-                        val bridge="window.webkit={messageHandlers:{note:{postMessage:({type,value})=>PocketAndroid.send(type,String(value))}}};\n"
-                        WebResourceResponse("application/javascript","utf-8",java.io.SequenceInputStream(bridge.byteInputStream(),owner.assets.open(path)))
-                    }
-                    else -> {
-                        if(!path.startsWith("images/")) return blocked()
-                        val id=path.removePrefix("images/")
-                        val bytes=images.load(id,keys[id] ?: return blocked())
-                        WebResourceResponse(images.type(bytes),null,bytes.inputStream())
-                    }
-                }
-            } catch(_:Exception) { blocked() }
+            "edit" -> update(value)
+            "save" -> save()
+            "noteTools" -> {
+                toolsVisible=value=="true"
+                updateChrome()
+            }
+            "hideKeyboard" -> (owner.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(web.windowToken,0)
+            "copy" -> (owner.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("Markdown",value))
+            "link" -> if(Uri.parse(value).scheme in listOf("https","http"))
+                runCatching { owner.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(value))) }
+            "pickImage" -> if(ready) {
+                picking(this@NoteEditor)
+                owner.startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply { this.type="image/*";addCategory(Intent.CATEGORY_OPENABLE) },82)
+            }
+            "image" -> insert { decode(value) }
+            "tableError" -> toast(L("请将光标放在可编辑的表格单元格中"))
+            "imageError" -> toast(L("请选择有效图片，单张不超过 16 MiB"))
         }
     }
     fun createPage(): View {
@@ -247,8 +323,7 @@ internal class NoteEditor(
         val root=LinearLayout(owner).apply { orientation=LinearLayout.VERTICAL }
         fun dp(value:Int)=(value*owner.resources.displayMetrics.density).toInt()
         val ink=if(light) 0xff202326.toInt() else 0xffe6e6e6.toInt()
-        val paper=if(light) android.graphics.Color.WHITE else 0xff121920.toInt()
-        root.setBackgroundColor(paper)
+        root.setBackgroundColor(page.paper)
         header.gravity=Gravity.CENTER_VERTICAL
         val modes=linkedMapOf("live" to L("实时编辑"), "source" to L("源码"))
         val modeButton=Button(owner,null,android.R.attr.borderlessButtonStyle).apply {
@@ -313,25 +388,23 @@ internal class NoteEditor(
             @Suppress("DEPRECATION")
             val visible=if(Build.VERSION.SDK_INT>=30) insets.isVisible(WindowInsets.Type.ime())
                 else insets.systemWindowInsetBottom>dp(100)
-            if(visible!=keyboardVisible) {
-                keyboardVisible=visible
+            // Ignore the previous page's keyboard while it is closing.
+            val editing=visible && (web.hasFocus() || keyboardVisible)
+            if(editing!=keyboardVisible) {
+                keyboardVisible=editing
                 updateKeyboardState()
                 updateChrome()
             }
             insets
         }
-        web.settings.apply { allowFileAccess=false;allowContentAccess=false;cacheMode=WebSettings.LOAD_NO_CACHE;javaScriptEnabled=true }
-        web.addJavascriptInterface(Bridge(),"PocketAndroid")
-        web.webViewClient=client
         root.addView(header);root.addView(web,LinearLayout.LayoutParams(-1,0,1f))
         root.addView(summary,LinearLayout.LayoutParams(-1,-2))
-        web.loadUrl(origin+"index.html")
+        page.bind({ id->keys[id]?.let { images to it } },::receive)
         return root
     }
     fun dispose() {
         if(disposed) return
         disposed=true;handler.removeCallbacksAndMessages(null);worker.shutdownNow()
-        (web.parent as? ViewGroup)?.removeView(web)
-        web.removeJavascriptInterface("PocketAndroid");web.destroy()
+        page.destroy()
     }
 }

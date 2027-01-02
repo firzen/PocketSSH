@@ -5,7 +5,7 @@
     <OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF><EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.9.2-windows-preview.1</Version><AssemblyVersion>0.9.2.1</AssemblyVersion>
+    <Version>0.9.3-windows-preview.1</Version><AssemblyVersion>0.9.3.1</AssemblyVersion>
     <AssemblyName>PocketSSH</AssemblyName><RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup><PackageReference Include="AvalonEdit" Version="6.3.1.120" /><PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" /></ItemGroup>

@@ -1,4 +1,4 @@
-import {ALargeSmall,AlignLeft,SquarePlus,IndentDecrease,IndentIncrease,createElement,Undo2,Redo2,Eraser,Bold,Italic,Strikethrough,Code,List,ListOrdered,
+import {Ellipsis,ALargeSmall,AlignLeft,SquarePlus,IndentDecrease,IndentIncrease,createElement,Undo2,Redo2,Eraser,Bold,Italic,Strikethrough,Code,List,ListOrdered,
   ListChecks,Image,Table2,Link2,Quote,SquareCode,Search,Save,ChevronDown,Minus} from "lucide"
 import {undoDepth,redoDepth} from "@tiptap/pm/history"
 
@@ -100,24 +100,33 @@ export function toolbar(active,label,command,send){
       b.classList.toggle("lit",buttons.heading.firstChild.textContent===title)
     }
   }
+  const overflow=["strike","inline","quote","code","rule"]
+  function moreMenu(){
+    for(const id of overflow){
+      const b=button(popup,label(id),()=>choose(id))
+      b.append(buttons[id].firstChild.cloneNode(true),label(id))
+      b.classList.toggle("lit",buttons[id].getAttribute("aria-pressed")==="true")
+    }
+  }
   const groups=[
     [["undo",Undo2],["redo",Redo2],["clear",Eraser]],
     [["heading",null,headingMenu]],
     [["bold",Bold],["italic",Italic],["strike",Strikethrough],["inline",Code]],
     [["list",List],["ordered",ListOrdered],["task",ListChecks]],
     [["pickImage",Image],["table",Table2,tableMenu],["link",Link2],["quote",Quote],["code",SquareCode],["rule",Minus]],
-    [["find",Search],["save",Save]]
+    [["more",Ellipsis,moreMenu],["find",Search],["save",Save]]
   ]
   for(const group of groups){
     const section=element(strip,"div","tool-group")
     for(const [id,icon,menu] of group){
       const b=button(section,label(id),()=>menu?open(id,menu):choose(id))
       b.dataset.tool=id
+      if(overflow.includes(id))b.className="secondary-tool"
       buttons[id]=b
       if(icon)b.append(createElement(icon))
       else element(b,"span")
       if(menu){
-        b.append(createElement(ChevronDown,{class:"chevron"}))
+        if(id!=="more")b.append(createElement(ChevronDown,{class:"chevron"}))
         b.setAttribute("aria-expanded","false")
       }
     }
@@ -230,6 +239,7 @@ export function toolbar(active,label,command,send){
     if(!dir&&e.key!=="Enter"){close();return}
     const list=grid||popup
     const items=[...list.children].filter(b=>b.tagName==="BUTTON")
+    if(!items.length)return
     const last=items.findLastIndex(b=>b.classList.contains("lit"))
     e.preventDefault();e.stopPropagation()
     if(!dir){items[Math.max(last,0)].click();return}

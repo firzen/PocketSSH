@@ -275,6 +275,23 @@ class MainActivity : Activity() {
     private val editors get()=pages.items.mapNotNull { it.editor }
     private var imageRecipient:NoteEditor?=null
     private var notes=JSONArray()
+    // Replace the validated index together with its records. Folder moves
+    // only change metadata and leave the index intact.
+    private var noteImageKeys:Map<String,String> = emptyMap()
+    private var spareNotePage:NotePage?=null
+    private val prepareNotePage=Runnable {
+        if(!locked && !isFinishing && !isDestroyed && vaultReady && spareNotePage==null)
+            spareNotePage=NotePage(this,light)
+    }
+    private fun scheduleNotePage() {
+        handler.removeCallbacks(prepareNotePage)
+        if(spareNotePage==null) handler.postDelayed(prepareNotePage,600)
+    }
+    private fun clearNotePage() {
+        handler.removeCallbacks(prepareNotePage)
+        spareNotePage?.destroy()
+        spareNotePage=null
+    }
     private var groups=setOf<String>()
     private var syncLabel:TextView?=null
     private var syncCaption=""
@@ -298,6 +315,7 @@ class MainActivity : Activity() {
         val keys=imageKeys(records)
         val previous=notes.records().associateBy { it.getString("id") }
         notes=records
+        noteImageKeys=keys
         groups=folders
         authenticators.refresh()
         // A cloud merge can replace a document while its tab is in the background.
@@ -330,6 +348,7 @@ class MainActivity : Activity() {
         if(remove) vault.writeAll(syncer.removeItem(NOTES,notes.records().first { it.getString("id")==note.getString("id") },next))
         else vault.write(NOTES,next.toString())
         notes=next
+        noteImageKeys=keys
         if(open!=null && open.title!=note.getString("title")) {
             open.title=note.getString("title")
             open.editor?.rename(open.title)
@@ -350,13 +369,16 @@ class MainActivity : Activity() {
         if(!available()) return
         lateinit var editor:NoteEditor
         lateinit var view:View
-        editor=NoteEditor(this,JSONObject(note.toString()),images,imageKeys(notes),light,::storeEditedNote,
+        val page=spareNotePage ?: NotePage(this,light)
+        spareNotePage=null
+        scheduleNotePage()
+        editor=NoteEditor(this,JSONObject(note.toString()),images,page,noteImageKeys,light,::storeEditedNote,
             { imageRecipient=it }) {
             removePage(view)
             editor.dispose()
             if(imageRecipient===editor) imageRecipient=null
             if(editors.isEmpty()) {
-                images.prune(imageKeys(notes).keys)
+                images.prune(noteImageKeys.keys)
                 if(pendingSync) changed()
             }
         }
@@ -1980,12 +2002,14 @@ class MainActivity : Activity() {
         if (!workspaceStarted) startWorkspace()
         else if (intent.data?.scheme == "msauth") handleOneDriveCallback(intent.data.toString())
         adaptWorkspace()
+        scheduleNotePage()
         val result = pendingResult
         pendingResult = null
         result?.invoke()
     }
 
     override fun onStop() {
+        clearNotePage()
         securityPrompt?.dismiss()
         appLock?.cancel()
         if (!isFinishing && appLock?.enabled != false) {
@@ -2014,6 +2038,7 @@ class MainActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
+        clearNotePage()
         curtain?.dismiss()
         appLock?.cancel()
         handler.removeCallbacks(deferredSync);editors.forEach { it.dispose() }

@@ -12,21 +12,20 @@ enum NoteMode: String, CaseIterable {
     }
 }
 
-@MainActor final class NoteEditor: NSObject, ObservableObject, WKNavigationDelegate {
-    private final class Images: NSObject, WKURLSchemeHandler {
-        let store:AttachmentStore
-        init(_ store:AttachmentStore) { self.store = store }
+@MainActor final class NoteEditor: NSObject, ObservableObject {
+    fileprivate final class Images: NSObject, WKURLSchemeHandler {
+        var store:AttachmentStore?
         private var loads = [ObjectIdentifier:Task<Void,Never>]()
         func webView(_ webView:WKWebView,start task:WKURLSchemeTask) {
             let token = ObjectIdentifier(task)
             loads[token] = Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self,let store = self.store else { task.didFailWithError(AttachmentStore.invalid); return }
                 defer { self.loads[token] = nil }
                 do {
                     guard let url = task.request.url,let id = url.host else { throw AttachmentStore.invalid }
-                    try await self.store.ensureCached(id)
+                    try await store.ensureCached(id)
                     guard !Task.isCancelled else { return }
-                    let data = try self.store.read(id)
+                    let data = try store.read(id)
                     let mime = try AttachmentStore.imageType(data).preferredMIMEType
                     task.didReceive(URLResponse(url:url,mimeType:mime,expectedContentLength:data.count,textEncodingName:nil))
                     task.didReceive(data)
@@ -39,18 +38,100 @@ enum NoteMode: String, CaseIterable {
         }
     }
     private final class Receiver: NSObject, WKScriptMessageHandler {
-        weak var owner: NoteEditor?
+        weak var page: Page?
         func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let body = message.body as? [String:Any],
                   let type = body["type"] as? String else { return }
-            owner?.receive(type,body["value"])
+            page?.receive(type,body["value"])
+        }
+    }
+    // A page is claimed exactly once. While waiting it has no document,
+    // attachment store, selection, or reference to a workspace.
+    @MainActor fileprivate final class Page: NSObject, WKNavigationDelegate {
+        let web: WKWebView
+        let page: URL?
+        let images = Images()
+        weak var owner: NoteEditor?
+        var prepared = false
+        var failed = false {
+            didSet { if failed { owner?.ready = false; owner?.failed = true } }
+        }
+        init(bundle:Bundle) {
+            page = bundle.url(forResource:"index",withExtension:"html",subdirectory:"Editor")
+            let config = WKWebViewConfiguration()
+            config.setURLSchemeHandler(images,forURLScheme:"attachment")
+            config.websiteDataStore = .nonPersistent()
+            config.preferences.javaScriptCanOpenWindowsAutomatically = false
+            if AppPreferences.shared.isLight {
+                config.userContentController.addUserScript(WKUserScript(
+                    source:"document.documentElement.classList.add('light')",
+                    injectionTime:.atDocumentStart,forMainFrameOnly:true))
+            }
+            let receiver = Receiver()
+            config.userContentController.add(receiver,name:"note")
+            web = WKWebView(frame:.zero,configuration:config)
+            super.init()
+            receiver.page = self
+            web.navigationDelegate = self
+            web.underPageBackgroundColor = NSColor(Chrome.terminal)
+            load()
+        }
+        func load() {
+            failed = false
+            prepared = false
+            guard let page else { failed = true; return }
+            web.loadFileURL(page,allowingReadAccessTo:page.deletingLastPathComponent())
+        }
+        func receive(_ type:String,_ value:Any?) {
+            if let owner { owner.receive(type,value); return }
+            guard type == "ready" else { return }
+            // WebKit queues start behind prepare even if claimed mid-call.
+            web.evaluateJavaScript("window.notes.prepare()") { [weak self] _,error in
+                if error != nil { self?.failed = true }
+            }
+            prepared = true
+        }
+        func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
+            decisionHandler(action.request.url == page && action.navigationType == .other ? .allow : .cancel)
+        }
+        func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) { failed = true }
+        func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) { failed = true }
+        func webViewWebContentProcessDidTerminate(_ webView:WKWebView) { failed = true }
+        func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
+            webView.evaluateJavaScript("typeof window.notes === 'object'") { [weak self] value,_ in
+                if value as? Bool != true { self?.failed = true }
+            }
+        }
+    }
+    @MainActor final class Standby {
+        private var pending: Task<Void,Never>?
+        private var spare: Page?
+        func schedule(_ bundle:Bundle) {
+            guard spare == nil, pending == nil else { return }
+            pending = Task { [weak self] in
+                do { try await Task.sleep(for:.milliseconds(500)) } catch { return }
+                guard let self else { return }
+                self.pending = nil
+                self.spare = Page(bundle:bundle)
+            }
+        }
+        func clear() {
+            pending?.cancel()
+            pending = nil
+            spare = nil
+        }
+        fileprivate func take(_ bundle:Bundle) -> Page? {
+            let candidate = spare
+            clear()
+            schedule(bundle)
+            return candidate?.failed == false ? candidate : nil
         }
     }
     let id: UUID
     let generation: UUID?
-    let web: WKWebView
+    var web: WKWebView { page.web }
     private let book: NoteBook
-    private let page: URL?
+    private let page: Page
     private var lastOptions: NSDictionary?
     @Published var mode: NoteMode {
         didSet { UserDefaults.standard.set(mode.rawValue,forKey:"noteMode"); configure() }
@@ -59,43 +140,35 @@ enum NoteMode: String, CaseIterable {
     @Published var tableHint = false
     @Published private(set) var ready = false
     @Published private(set) var failed = false
+    @Published private(set) var presented = false
+    private var pendingFrame: UUID?
     private(set) var initialFocus:Bool
-    init(_ note:MarkdownNote, book:NoteBook, bundle:Bundle, initialFocus:Bool = true) {
+    init(_ note:MarkdownNote, book:NoteBook, bundle:Bundle, initialFocus:Bool = true, standby:Standby? = nil) {
         self.initialFocus=initialFocus
         id = note.id
         self.book = book
         generation = book.generation[id]
         let preferred = NoteMode(rawValue:UserDefaults.standard.string(forKey:"noteMode") ?? "") ?? .live
         mode = preferred
-        page = bundle.url(forResource:"index",withExtension:"html",subdirectory:"Editor")
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(Images(book.attachments),forURLScheme:"attachment")
-        config.websiteDataStore = .nonPersistent()
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        let receiver = Receiver()
-        config.userContentController.add(receiver,name:"note")
-        web = WKWebView(frame:.zero,configuration:config)
+        page = standby?.take(bundle) ?? Page(bundle:bundle)
         super.init()
-        receiver.owner = self
-        web.navigationDelegate = self
-        web.underPageBackgroundColor = NSColor(Chrome.background)
-        load()
+        web.underPageBackgroundColor = NSColor(Chrome.terminal)
+        page.images.store = book.attachments
+        page.owner = self
+        failed = page.failed
+        if page.prepared {
+            // Let SwiftUI attach the claimed page before rendering and focusing it.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.page.prepared else { return }
+                self.receive("ready",true)
+            }
+        }
     }
     func load() {
+        pendingFrame = nil
+        presented = false
         ready = false; failed = false; lastOptions = nil
-        guard let page else { failed = true; return }
-        web.loadFileURL(page,allowingReadAccessTo:page.deletingLastPathComponent())
-    }
-    func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
-        decisionHandler(action.request.url == page && action.navigationType == .other ? .allow : .cancel)
-    }
-    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) { failed = true }
-    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) { failed = true }
-    func webViewWebContentProcessDidTerminate(_ webView:WKWebView) { ready = false; failed = true }
-    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
-        webView.evaluateJavaScript("typeof window.notes === 'object'") { [weak self] value,_ in
-            if value as? Bool != true { self?.failed = true }
-        }
+        page.load()
     }
     private func receive(_ type:String,_ value:Any?) {
         guard generation == book.generation[id],let note = book.item(id) else { return }
@@ -105,11 +178,13 @@ enum NoteMode: String, CaseIterable {
             lastOptions = options as NSDictionary
             options["text"] = note.text
             options["position"] = book.positions[id] ?? [0,0,0]
-            web.callAsyncJavaScript("window.notes.start(options)",arguments:["options":options],in:nil,in:.page) { [weak self] result in
+            let start = initialFocus ? "window.notes.start(options); window.notes.focus()" : "window.notes.start(options)"
+            web.callAsyncJavaScript(start,arguments:["options":options],in:nil,in:.page) { [weak self] result in
                 guard let self else { return }
                 if case .failure = result { self.failed = true; return }
                 self.ready = true
                 self.configure()
+                self.revealWhenDrawn()
                 if self.initialFocus && self.web.window != nil { self.focus() }
             }
         case "edit":
@@ -140,6 +215,10 @@ enum NoteMode: String, CaseIterable {
                          "undo":L("撤销"),
                          "redo":L("重做"),
                          "clear":L("清除格式"),
+                         "more":L("更多操作"),
+                         "outline":L("文档大纲"),
+                         "closeOutline":L("关闭大纲"),
+                         "noHeadings":L("本文档没有标题"),
                          "heading":L("标题"),
                          "paragraph":L("正文"),
                          "bold":L("粗体"),
@@ -169,10 +248,27 @@ enum NoteMode: String, CaseIterable {
                          "link":L("链接")],
                 "phrases":Localization.usesChinese(Localization.preferredLanguages) ? phrases : [:]]
     }
+    // Keep WebKit mounted and drawing behind the matching paper until
+    // it has processed the first screen update. Never capture the whole note.
+    func revealWhenDrawn() {
+        guard ready, !failed, !presented, pendingFrame == nil,
+              web.window != nil, !web.bounds.isEmpty else { return }
+        let token = UUID()
+        pendingFrame = token
+        let config = WKSnapshotConfiguration()
+        config.afterScreenUpdates = true
+        config.rect = CGRect(x:0,y:0,width:1,height:1)
+        web.takeSnapshot(with:config) { [weak self] _,_ in
+            guard let self, self.pendingFrame == token else { return }
+            self.pendingFrame = nil
+            if self.ready && !self.failed { self.presented = true }
+        }
+    }
     func configure() {
         guard ready else { return }
         let options = configuration()
         guard lastOptions?.isEqual(to:options) != true else { return }
+        web.underPageBackgroundColor = NSColor(Chrome.terminal)
         lastOptions = options as NSDictionary
         web.callAsyncJavaScript("window.notes.configure(options)",arguments:["options":options],in:nil,in:.page,completionHandler:nil)
     }
@@ -206,7 +302,12 @@ enum NoteMode: String, CaseIterable {
         initialFocus=true
         guard ready,let window = web.window else { return }
         window.makeFirstResponder(web)
-        web.evaluateJavaScript("window.notes.focus()",completionHandler:nil)
+        web.evaluateJavaScript("window.notes.focus(); document.activeElement.isContentEditable") { [weak self] focused,_ in
+            guard focused as? Bool != true, let self, self.ready,
+                  let window = self.web.window, window.firstResponder === self.web else { return }
+            // A prepared page may finish before SwiftUI reveals the web view.
+            self.web.evaluateJavaScript("if(document.activeElement===document.body) window.notes.focus()",completionHandler:nil)
+        }
     }
     func flush(_ done:@escaping(Bool)->Void) {
         guard ready else { done(book.save()); return }
@@ -252,17 +353,31 @@ struct NotePanel: View {
             }.padding(.horizontal,18).frame(height:46)
             Divider()
             ZStack {
-                MarkdownWebView(editor:editor).opacity(editor.ready && !editor.failed ? 1 : 0)
+                MarkdownWebView(editor:editor)
+                    .allowsHitTesting(editor.presented && !editor.failed)
+                    .task(id:editor.ready) {
+                        // A background tab may finish loading before it has a window.
+                        guard editor.ready && !editor.presented else { return }
+                        while editor.web.window == nil || editor.web.bounds.isEmpty {
+                            do { try await Task.sleep(for:.milliseconds(16)) } catch { return }
+                        }
+                        if !Task.isCancelled { editor.revealWhenDrawn() }
+                    }
                     .alert(editor.imageError,isPresented:Binding(get:{ !editor.imageError.isEmpty },set:{ if !$0 { editor.imageError = "" } })) {
                         Button(L("确定")) {}
                     }
                     .alert(L("请将光标放在可编辑的表格单元格中"),isPresented:$editor.tableHint) {
                         Button(L("确定")) {}
                     }
+                if !editor.presented || editor.failed {
+                    Chrome.terminal
+                }
                 if editor.failed {
                     VStack { Text(L("编辑器加载失败")); Button(L("重试")) { editor.load() }; Button(L("导出 Markdown…"),action:export) }
-                } else if !editor.ready { DelayedProgress() }
+                } else if !editor.presented { DelayedProgress() }
             }
+            .background(Chrome.terminal)
+            .transaction { $0.animation = nil }
             if !book.error.isEmpty {
                 HStack { Text(book.error).foregroundStyle(.orange); Button(L("重试")) { book.save() }; Button(L("导出 Markdown…"),action:export) }.padding(8)
             }

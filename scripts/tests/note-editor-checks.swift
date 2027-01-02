@@ -1,6 +1,7 @@
 import CryptoKit
 import WebKit
 import AppKit
+import SwiftUI
 
 func check(_ value:Bool,_ what:String) throws {
     if !value { throw CoreFailure(message:what) }
@@ -12,7 +13,7 @@ private final class TestBridge:NSObject,WKScriptMessageHandler {
 
 @main struct NoteChecks {
     // Test the Windows JS route without a network request or real user attachments.
-    @MainActor static func windowsImageRoute() async throws {
+    @MainActor static func windowsImageRoute(light:Bool) async throws {
         let config = WKWebViewConfiguration()
         config.userContentController.add(TestBridge(),name:"note")
         config.userContentController.addUserScript(WKUserScript(source:"""
@@ -31,16 +32,24 @@ private final class TestBridge:NSObject,WKScriptMessageHandler {
         (()=>{
           const root="https://attachments.pocketssh.invalid/",id="a".repeat(64),requests=[]
           Object.defineProperty(HTMLImageElement.prototype,"src",{set(url){requests.push(url)}})
-          const o={mode:"live",text:"![shot](attachment://"+id+")",attachmentRoot:root,
+          const o={light:\#(light),mode:"live",text:"![shot](attachment://"+id+")",attachmentRoot:root,
             labels:{retryImage:"retry"},phrases:{},font:"Consolas",size:-1,position:[0,0,0]}
-          if(!document.body.inert)return false
+          if(!document.body.inert||document.body.style.visibility!=="hidden")return false
+          const frames=[]
+          window.requestAnimationFrame=callback=>frames.push(callback)
           const deliver=data=>chrome.webview.dispatchEvent(new MessageEvent("message",{data}))
           const empty=document.querySelector("article .tiptap")
           if(!empty||empty.textContent!=="")return false
           deliver(o)
           if(window.lastMessage!=="started"||!document.body.inert||document.querySelector("article .tiptap")!==empty)return false
-          deliver(true)
-          if(document.body.inert)return false
+          const paper=o.light?"rgb(250, 251, 247)":"rgb(18, 25, 32)"
+          if(getComputedStyle(document.documentElement).backgroundColor!==paper)return false
+          deliver(!o.light)
+          if(!document.body.inert||document.body.style.visibility!=="hidden")return false
+          for(const callback of frames.splice(0))callback(performance.now())
+          if(document.body.inert||document.body.style.visibility!=="")return false
+          if(o.light&&document.activeElement.isContentEditable)return false
+          if(getComputedStyle(document.body).backgroundColor!==paper)return false
           const image=()=>document.querySelector("article img.note-image")
           if(!image()||requests[0]!==root+id)return false
           image().dispatchEvent(new Event("error"))
@@ -54,7 +63,8 @@ private final class TestBridge:NSObject,WKScriptMessageHandler {
     }
 
     @MainActor static func run() async throws {
-        try await windowsImageRoute()
+        try await windowsImageRoute(light:false)
+        try await windowsImageRoute(light:true)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:dir) }
         let vault = LocalVault(directory:dir)
@@ -66,7 +76,11 @@ private final class TestBridge:NSObject,WKScriptMessageHandler {
         try book.put(n)
         book.open(n.id); book.open(n.id)
         try check(book.opened.count == 1,"Duplicate tab")
-        let editor = NoteEditor(n,book:book,bundle:.main)
+        let standby = NoteEditor.Standby()
+        standby.schedule(.main)
+        try await Task.sleep(for:.milliseconds(1200))
+        let editor = NoteEditor(n,book:book,bundle:.main,standby:standby)
+        defer { standby.clear() }
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:900,height:550),styleMask:[.titled],backing:.buffered,defer:false)
         window.contentView = editor.web
         window.orderBack(nil)
@@ -304,6 +318,30 @@ private final class TestBridge:NSObject,WKScriptMessageHandler {
         """),"Live table controls failed")
         try check(try await js("document.querySelector('#grid-tools [data-action=remove]').click(); !document.querySelector('article .tiptap').editor.isActive('table')"),"Table removal failed")
         window.setContentSize(NSSize(width:900,height:550))
+        // The replacement page must start from the new document, even after
+        // the first editor has accumulated history and an open outline.
+        let separateNote = MarkdownNote(title:"Next",group:"Demo",text:"# Independent")
+        try book.put(separateNote)
+        let next = NoteEditor(separateNote,book:book,bundle:.main,initialFocus:false,standby:standby)
+        for _ in 0..<100 {
+            if next.ready || next.failed { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        try check(next.ready && next.web !== editor.web,"Missing independent standby editor")
+        let isolated = try await next.web.evaluateJavaScript("notes.command('undo'); notes.snapshot().text==='# Independent' && document.querySelector('#outline').hidden")
+        try check(isolated as? Bool == true,"Standby document inherited edits or UI state")
+        try check(!next.presented,"Detached editor revealed before layout")
+        let panel = NSHostingView(rootView:NotePanel(editor:next,book:book,note:separateNote,rename:{},export:{}))
+        window.contentView = panel
+        for _ in 0..<100 {
+            if next.presented || next.failed { break }
+            try await Task.sleep(for:.milliseconds(30))
+        }
+        try check(next.presented && !next.failed,"Late attachment left the note hidden")
+        let color = try await next.web.evaluateJavaScript("getComputedStyle(document.body).backgroundColor")
+        try check(color as? String == (AppPreferences.shared.isLight ? "rgb(250, 251, 247)" : "rgb(18, 25, 32)"),"Editor paper mismatch")
+        window.contentView = editor.web
+        try book.remove(separateNote.id)
         let path = dir.appendingPathComponent("attachments/"+ref+".enc")
         let withImages = book.item(n.id)!.text
         let duplicate = MarkdownNote(title:"shared",group:"Demo",text:"![shared](attachment://"+ref+")")
@@ -356,6 +394,14 @@ private final class TestBridge:NSObject,WKScriptMessageHandler {
           const ed=document.querySelector("article .tiptap").editor
           const sample="## Title\n\n中文 **bold** [link](https://example.invalid)\n\n- item\n- next\n\n`inline`\n\n"
           ed.commands.setContent(sample.repeat(90),{contentType:"markdown"})
+          const toggle=document.querySelector("[data-tool=outline]")
+          toggle.click()
+          const items=document.querySelectorAll("#outline div button")
+          if(items.length!==90||items[89].textContent!=="Title")return false
+          items[89].click()
+          if(ed.state.selection.head<ed.state.doc.content.size*0.95)return false
+          if(toggle.getAttribute("aria-expanded")==="true")toggle.click()
+          if(!document.querySelector("#outline").hidden)return false
           const matches=()=>notes.snapshot().text===ed.getMarkdown()
           if(!matches())return false
           for(const pos of [1,Math.floor(ed.state.doc.content.size/2),ed.state.doc.content.size-1]){
@@ -368,6 +414,20 @@ private final class TestBridge:NSObject,WKScriptMessageHandler {
           return matches()
         })()
         """#),"Large live note differs from full Markdown serialization")
+        try check(try await js(#"""
+        (()=>{
+          const ed=document.querySelector("article .tiptap").editor
+          const sample="intro\n\n- [X] one\n  - [ ] two\n\nA | B\n--- | ---\n1 | 2\n\n```md\n# ignore\n```"
+          ed.commands.setContent(sample,{contentType:"markdown"})
+          const root=ed.view.dom
+          if(root.querySelectorAll("input[type=checkbox]").length!==2||!root.querySelector("table"))return false
+          document.querySelector("[data-tool=outline]").click()
+          if(document.querySelector("#outline div button"))return false
+          ed.commands.insertContent("x")
+          ed.commands.insertContent("y")
+          return notes.snapshot().text===ed.getMarkdown()
+        })()
+        """#),"Task, table, outline or pending edit regression")
         print("PASS: Tiptap tables, search, source preservation, formatted HTML paste, ordered and bullet lists, CSS, tables, undo, shared image, delete, undo, autosave cleanup, WKWebView, image paste/drop, zoom, binary storage, deduplication, export, live/source, highlighting, offline preview, undo, encrypted autosave, reload, sync conflicts, deletion and stale/corrupt data")
     }
     @MainActor static func main() async {

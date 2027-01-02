@@ -14,10 +14,15 @@ public partial class MainWindow
     private Task? spareReady;
     private bool warmQueued;
 
+    private System.Drawing.Color EditorPaper => workspace.Light
+        ? System.Drawing.Color.FromArgb(250, 251, 247)
+        : System.Drawing.Color.FromArgb(18, 25, 32);
+
     private WebView2 NewEditor() => new()
     {
         CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = Path.Combine(Vault.Folder, "WebView") },
-        DefaultBackgroundColor = workspace.Light ? System.Drawing.Color.FromArgb(250, 251, 247) : System.Drawing.Color.FromArgb(18, 25, 32)
+        DefaultBackgroundColor = EditorPaper,
+        Visibility = System.Windows.Visibility.Hidden
     };
 
     private void DropSpare()

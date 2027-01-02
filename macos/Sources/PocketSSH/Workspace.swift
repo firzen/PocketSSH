@@ -14,6 +14,7 @@ struct Workspace: View {
     @State private var categorySearchCollapsed = Set<String>()
     @State private var listedCategoryView = false
     @ObservedObject private var book = NoteBook.shared
+    @State private var noteStandby = NoteEditor.Standby()
     @State private var editors: [UUID:NoteEditor] = [:]
     @State private var notePrompt:NotePrompt?
     @State private var sidebarVisible = true
@@ -774,6 +775,7 @@ struct Workspace: View {
                 loadPostgresProfiles()
                 loadAuthenticators()
                 book.load()
+                if book.ready { noteStandby.schedule(editorBundle) }
                 let saved=Set(UserDefaults.standard.stringArray(forKey:"workspace.collapsed") ?? [])
                 collapsedGroups=Set(projectGroups.filter { saved.contains(WorkspaceIndex.folderKey($0)) })
                 if !book.ready { model.message = book.error }
@@ -792,6 +794,7 @@ struct Workspace: View {
             }
             .task(id:model.selected) { model.load(); autoSync.startIfNeeded(); await model.observeChanges() }
             .onDisappear {
+                noteStandby.clear()
                 book.save()
                 workspaceEpoch = UUID()
                 for tab in model.tabs { tab.disconnect() }
@@ -856,7 +859,7 @@ private extension Workspace {
     func prepareEditor(_ note:MarkdownNote,focus:Bool) {
         if editors[note.id] == nil || editors[note.id]?.generation != book.generation[note.id] {
             let bundle = Bundle.main.url(forResource:"PocketSSH_PocketSSH",withExtension:"bundle").flatMap { Bundle(url:$0) } ?? Bundle.module
-            editors[note.id] = NoteEditor(note,book:book,bundle:bundle,initialFocus:focus)
+            editors[note.id] = NoteEditor(note,book:book,bundle:bundle,initialFocus:focus,standby:noteStandby)
         }
     }
     func activate(_ note:MarkdownNote) {

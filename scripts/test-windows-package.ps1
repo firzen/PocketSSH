@@ -122,7 +122,7 @@ try {
     $process.Refresh()
     $scale = [PocketNativeSmoke]::GetDpiForWindow($process.MainWindowHandle) / 96.0
     if ($scale -le 0) { throw 'Cannot determine workspace DPI' }
-    $textPercent = Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\Accessibility' -Name TextScaleFactor -ErrorAction SilentlyContinue
+    $textPercent = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Accessibility', 'TextScaleFactor', 100)
     $textScale = [Math]::Min(225.0, [Math]::Max(100.0, [double]$textPercent)) / 100.0
     $rowDip = [Math]::Max(28.0, [Math]::Ceiling(14 * $textScale * 1.6 + 4))
     $detailDip = [Math]::Max(46.0, [Math]::Ceiling(26 * $textScale * 1.5 + 6))
@@ -142,7 +142,7 @@ try {
     Invoke-Control '同步设置'
     $null = Wait-Element '使用 Cloudflare R2'
     Invoke-Control '关于 PocketSSH'
-    foreach ($name in @('版本 0.9.2 · 预览版 1','检查更新','查看发布页面')) { $null = Wait-Element $name }
+    foreach ($name in @('版本 0.9.3 · 预览版 1','检查更新','查看发布页面')) { $null = Wait-Element $name }
     if (-not (Test-Path (Join-Path $testPath 'workspace.enc'))) { throw 'Vault creation failed' }
     Write-Output 'PASS: WPF startup, encrypted vault creation, project grid, authenticator, database presets, settings and About'
 } finally {

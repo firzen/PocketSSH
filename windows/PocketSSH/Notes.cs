@@ -122,7 +122,8 @@ public partial class MainWindow
         var warning = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10, 4, 10, 4), Visibility = Visibility.Collapsed };
         warning.SetResourceReference(TextBlock.ForegroundProperty, "Warning");
         DockPanel.SetDock(warning, Dock.Top); shell.Children.Add(warning);
-        var host = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+        // Paint the same paper behind the native WebView2 window while it loads.
+        var host = new Border();
         shell.Children.Add(host);
         WebView2? web = null;
         bool dirty = false, disposed = false, started = false, unconfirmed = false;
@@ -150,13 +151,13 @@ public partial class MainWindow
             watchdog.Stop();
             unconfirmed |= started;
             started = false; web = null;
-            host.Content = null;
+            host.Child = null;
             Dispatcher.InvokeAsync(() => failed.Dispose());
             foreach (var button in modes) button.IsEnabled = false;
             var fallback = new TextBox { Text = note["text"]!.ToString(), AcceptsReturn = true, AcceptsTab = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             System.Windows.Automation.AutomationProperties.SetName(fallback, Tr("源码"));
             fallback.TextChanged += (_, _) => Changed(fallback.Text);
-            host.Content = fallback;
+            host.Child = fallback;
             warning.Text = unconfirmed
                 ? Tr("编辑器中断。下方是最后收到的正文，末尾输入可能缺失。请先核对或导出副本，确认后再同步或关闭。", "Editor stopped. The latest input may be missing. Review or export the recovered text before confirming it for sync or close.")
                 : Tr("WebView2 不可用，使用 Markdown 源码", "WebView2 unavailable. Editing Markdown source.");
@@ -218,6 +219,10 @@ public partial class MainWindow
         async void ConfigureEditor()
         {
             if (disposed) return;
+            var paper = EditorPaper;
+            host.Background = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(paper.R, paper.G, paper.B));
+            if (web != null) web.DefaultBackgroundColor = paper;
             retry.Content = Tr("重试");
             rename.ToolTip = Tr("重命名");
             more.ToolTip = Tr("更多操作", "More actions");
@@ -283,8 +288,10 @@ public partial class MainWindow
             spareEditor = null;
             spareReady = null;
             EditorStandby.Child = null;
+            var previousFocus = System.Windows.Input.Keyboard.FocusedElement;
+            current.DefaultBackgroundColor = EditorPaper;
             current.IsEnabled = false;
-            host.Content = current;
+            host.Child = current;
             watchdog.Start();
             try
             {
@@ -337,8 +344,14 @@ public partial class MainWindow
                             case "started":
                                 if (!await WaitForAccess(current)) return;
                                 watchdog.Stop(); started = true;
+                                current.Visibility = Visibility.Visible;
                                 current.IsEnabled = true;
-                                browser.PostWebMessageAsJson(shell.IsVisible ? "true" : "false");
+                                // Do not steal focus from a search field or another tab during a slow open.
+                                bool focus = shell.IsVisible && IsActive &&
+                                    System.Windows.Input.Keyboard.FocusedElement == previousFocus;
+                                previousFocus = null;
+                                if (focus) current.Focus();
+                                browser.PostWebMessageAsJson(focus ? "true" : "false");
                                 WarmEditor();
                                 foreach (var button in modes) button.IsEnabled = true;
                                 break;
@@ -404,6 +417,6 @@ public partial class MainWindow
         retry.Click += (_, _) => { if (!locked) StartEditor(); };
         StartEditor();
     }
-    private static readonly Dictionary<string, string> EditorLabels = new() { ["retryImage"] = "图片读取失败，点击重试", ["image"] = "图片", ["load"] = "加载网络图片", ["copy"] = "复制", ["copied"] = "已复制", ["placeholder"] = "开始编写 Markdown…", ["undo"] = "撤销", ["redo"] = "重做", ["clear"] = "清除格式", ["heading"] = "标题", ["paragraph"] = "正文", ["bold"] = "粗体", ["italic"] = "斜体", ["strike"] = "删除线", ["inline"] = "行内代码", ["list"] = "无序列表", ["ordered"] = "有序列表", ["task"] = "任务列表", ["pickImage"] = "插入图片", ["table"] = "插入表格", ["align"] = "对齐表格", ["quote"] = "引用", ["code"] = "代码块", ["rule"] = "分隔线", ["find"] = "查找和替换", ["save"] = "保存", ["select"] = "选择整张表格", ["row"] = "选择整行", ["col"] = "选择整列", ["addRow"] = "下方插入行", ["addCol"] = "右侧插入列", ["delRow"] = "删除当前行", ["delCol"] = "删除当前列", ["fit"] = "适应页面宽度", ["remove"] = "删除表格", ["link"] = "链接" };
+    private static readonly Dictionary<string, string> EditorLabels = new() { ["retryImage"] = "图片读取失败，点击重试", ["image"] = "图片", ["load"] = "加载网络图片", ["copy"] = "复制", ["copied"] = "已复制", ["placeholder"] = "开始编写 Markdown…", ["undo"] = "撤销", ["redo"] = "重做", ["clear"] = "清除格式", ["more"] = "更多操作", ["outline"] = "文档大纲", ["closeOutline"] = "关闭大纲", ["noHeadings"] = "本文档没有标题", ["heading"] = "标题", ["paragraph"] = "正文", ["bold"] = "粗体", ["italic"] = "斜体", ["strike"] = "删除线", ["inline"] = "行内代码", ["list"] = "无序列表", ["ordered"] = "有序列表", ["task"] = "任务列表", ["pickImage"] = "插入图片", ["table"] = "插入表格", ["align"] = "对齐表格", ["quote"] = "引用", ["code"] = "代码块", ["rule"] = "分隔线", ["find"] = "查找和替换", ["save"] = "保存", ["select"] = "选择整张表格", ["row"] = "选择整行", ["col"] = "选择整列", ["addRow"] = "下方插入行", ["addCol"] = "右侧插入列", ["delRow"] = "删除当前行", ["delCol"] = "删除当前列", ["fit"] = "适应页面宽度", ["remove"] = "删除表格", ["link"] = "链接" };
     private static readonly Dictionary<string, string> EditorPhrases = new() { ["Find"] = "查找", ["Replace"] = "替换", ["next"] = "下一个", ["previous"] = "上一个", ["all"] = "全部", ["match case"] = "区分大小写", ["regexp"] = "正则表达式", ["by word"] = "全字匹配", ["replace"] = "替换", ["replace all"] = "全部替换", ["close"] = "关闭", ["Go to line"] = "转到行" };
 }
