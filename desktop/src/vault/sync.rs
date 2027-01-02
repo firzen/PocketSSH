@@ -552,7 +552,9 @@ pub(crate) fn workspace_s3_copy_key(
     };
     #[cfg(target_os = "macos")]
     return super::pasteboard::copy(window.app_handle(), &key, true);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return super::pasteboard::copy(&window, &key);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = key;
         Err("当前平台不支持此剪贴板操作".into())

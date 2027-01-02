@@ -312,7 +312,7 @@ fn main() {
         .setup(|app| {
             use tauri::Manager;
             let preferences = settings_window::PreferenceStore::load(app.handle());
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             preferences.restore_native_theme(app.handle())?;
             app.manage(preferences);
             #[cfg(target_os = "macos")]
@@ -444,6 +444,8 @@ fn main() {
             use tauri::Manager;
             #[cfg(target_os = "macos")]
             window_state::remember(app);
+            #[cfg(target_os = "windows")]
+            vault::clear_clipboard_before_exit();
             app.state::<database::Service>().suspend();
         }
         #[cfg(target_os = "macos")]

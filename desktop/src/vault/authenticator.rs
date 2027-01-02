@@ -134,17 +134,20 @@ pub(crate) fn read_authenticator(
         Action::Qr => export_qr(item),
         Action::Copy => {
             let result = crate::call(json!({"op":"authenticator_code","item":item}))?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
                 let mut result = result;
                 let Value::String(code) = result["code"].take() else {
                     return Err("无法复制验证码".into());
                 };
                 let code = Zeroizing::new(code);
+                #[cfg(target_os = "macos")]
                 super::pasteboard::copy(window.app_handle(), &code, false)?;
+                #[cfg(target_os = "windows")]
+                super::pasteboard::copy(&window, &code)?;
                 Ok(json!({}))
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             Ok(result)
         }
     }

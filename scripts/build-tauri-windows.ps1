@@ -44,7 +44,7 @@ under %APPDATA%\com.pocketssh.desktop.development.
     }
 
     $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $(Split-Path -Leaf $output)" | Set-Content -Encoding ascii "$output.sha256"
+    [IO.File]::WriteAllText("$output.sha256", "$hash  $(Split-Path -Leaf $output)`n")
     Write-Output $output
 } finally {
     Pop-Location

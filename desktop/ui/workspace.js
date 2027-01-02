@@ -1929,11 +1929,12 @@ for (const row of settingsDialog.querySelectorAll('.sync-credential')) {
     const status = byId('sync-preview-status')
     try {
       const target = credentialTarget()
-      const value = field.value || null
+      const windowsClipboard = realSyncSettings && /Win/.test(navigator.platform)
+      const value = windowsClipboard && field.dataset.savedReveal ? null : field.value || null
       const generation = disclosureGeneration
       const password = value === null ? await confirmS3Key() : null
       if (value === null && (password === null || generation !== disclosureGeneration || !settingsDialog.open)) return
-      if (realSyncSettings && /Mac/.test(navigator.platform)) {
+      if (windowsClipboard || (realSyncSettings && /Mac/.test(navigator.platform))) {
         await invoke('workspace_s3_copy_key', { ...target, value, password })
       } else {
         await navigator.clipboard.writeText(value ?? await invoke('workspace_s3_saved_key', { ...target, password }))

@@ -84,7 +84,7 @@ impl PreferenceStore {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn restore_native_theme(&self, app: &AppHandle) -> Result<(), String> {
         let current = self.current.lock().map_err(|_| "无法访问界面偏好")?;
         apply_native_theme(app, current.appearance.light);
@@ -107,7 +107,7 @@ impl PreferenceStore {
             .as_deref()
             .is_some_and(|path| write_preferences(path, &current).is_ok());
         if previous_light != current.appearance.light {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             apply_native_theme(app, current.appearance.light);
             if let Some(about) = app.get_webview_window("about") {
                 let theme = if current.appearance.light {
@@ -148,7 +148,7 @@ impl PreferenceStore {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn apply_native_theme(app: &AppHandle, light: bool) {
     let theme = if light {
         tauri::Theme::Light
@@ -156,6 +156,10 @@ fn apply_native_theme(app: &AppHandle, light: bool) {
         tauri::Theme::Dark
     };
     app.set_theme(Some(theme));
+    #[cfg(target_os = "windows")]
+    for window in app.webview_windows().values() {
+        let _ = window.set_theme(Some(theme));
+    }
 }
 
 fn read_preferences(path: &Path) -> SavedPreferences {

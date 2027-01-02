@@ -4,6 +4,11 @@ pub(crate) mod onedrive;
 pub(crate) mod sync;
 #[cfg(target_os = "macos")]
 mod pasteboard;
+#[cfg(target_os = "windows")]
+#[path = "vault/pasteboard_windows.rs"]
+mod pasteboard;
+#[cfg(target_os = "windows")]
+pub(crate) use pasteboard::clear_before_exit as clear_clipboard_before_exit;
 #[cfg(target_os = "macos")]
 mod legacy;
 #[cfg(target_os = "macos")]
