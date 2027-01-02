@@ -71,6 +71,23 @@ impl ProviderSync {
 
 static SYNCING: Mutex<()> = Mutex::new(());
 
+#[tauri::command]
+pub(crate) async fn wait_for_workspace_sync(
+    window: tauri::WebviewWindow,
+    quitting: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("只能从主窗口等待工作区同步".into());
+    }
+    super::onedrive::wait_for_manual_sync(quitting).await;
+    tauri::async_runtime::spawn_blocking(|| {
+        let _sync = SYNCING.lock().map_err(|_| "同步状态不可用")?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| "等待工作区同步中断")?
+}
+
 struct Transfer {
     request: Value,
     account: String,
@@ -444,14 +461,7 @@ pub(crate) fn workspace_s3_auto_state(
         }
     }
     let (config, selected) = s3_auto_config(store)?;
-    let onedrive = store
-        .archive
-        .entries
-        .get("sync-provider.v1")
-        .and_then(|encoded| STANDARD.decode(encoded).ok())
-        .as_deref()
-        == Some(b"onedrive")
-        && store.archive.entries.contains_key("onedrive-auto.v1");
+    let onedrive = super::onedrive::automatic_configured(store)?;
     Ok(
         json!({"available":config.is_some(),"enabled":config.is_some() && selected,"onedrive":onedrive}),
     )
@@ -496,12 +506,17 @@ pub(crate) fn workspace_s3_saved_key(
     field: &str,
     endpoint: &str,
     bucket: &str,
+    password: String,
 ) -> Result<String, String> {
+    let password = Zeroizing::new(password);
     if window.label() != "settings" {
         return Err("请从同步设置读取已保存的密钥".into());
     }
     let workspace = state.lock().map_err(|_| "工作区暂不可用")?;
     let store = workspace.store.as_ref().ok_or("请先解锁工作区")?;
+    if password.as_str() != store.password.as_str() {
+        return Err("统一加密密码不正确".into());
+    }
     let config: Config =
         decode_account(store.archive.entries.get("s3.v1"))?.ok_or("尚未保存 S3 密钥")?;
     if config.endpoint != endpoint || config.bucket != bucket {
@@ -511,6 +526,36 @@ pub(crate) fn workspace_s3_saved_key(
         "access" => Ok(config.access_key.clone()),
         "secret" => Ok(config.secret_key.clone()),
         _ => Err("S3 密钥字段无效".into()),
+    }
+}
+
+#[tauri::command]
+pub(crate) fn workspace_s3_copy_key(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Mutex<Workspace>>,
+    field: &str,
+    endpoint: &str,
+    bucket: &str,
+    value: Option<String>,
+    password: Option<String>,
+) -> Result<(), String> {
+    let value = value.map(Zeroizing::new);
+    let mut password = Zeroizing::new(password.unwrap_or_default());
+    if window.label() != "settings" {
+        return Err("请从同步设置复制密钥".into());
+    }
+    let key = match value {
+        Some(value) => value,
+        None => Zeroizing::new(workspace_s3_saved_key(
+            window.clone(), state, field, endpoint, bucket, std::mem::take(&mut *password),
+        )?),
+    };
+    #[cfg(target_os = "macos")]
+    return super::pasteboard::copy(window.app_handle(), &key, true);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = key;
+        Err("当前平台不支持此剪贴板操作".into())
     }
 }
 
@@ -539,7 +584,7 @@ fn sync_locked(
             return Err(error);
         }
     }
-    let result = (|| {
+    let mut result = (|| {
         let mut transfer = {
             let workspace = lock()?;
             if password.is_empty() {
@@ -548,9 +593,8 @@ fn sync_locked(
             }
             prepare(&workspace, &plan, &password)?
         };
-        transfer
-            .attachments
-            .upload_new(&plan.attachment_request, rebuild)?;
+        // Upload only after the core authenticates the remote index and
+        // requests the exact attachments needed by the merged snapshot.
         let mut attempts = 0;
         let mut response = loop {
             attempts += 1;
@@ -620,8 +664,10 @@ fn sync_locked(
         .as_ref()
         .is_ok_and(|result| result.get("projects").is_some());
     let refreshed = note_phase(&main, if applied { "refresh" } else { "resume" });
-    if applied && !matches!(refreshed, Ok(true)) {
-        return Err("工作区已同步，主窗口未能完成便签刷新或保存冲突稿".into());
+    if let Ok(result) = &mut result {
+        if applied && !matches!(refreshed, Ok(true)) {
+            result["error"] = json!("工作区已同步，主窗口未能完成便签刷新或保存冲突稿");
+        }
     }
     result
 }

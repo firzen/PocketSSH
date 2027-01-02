@@ -15,6 +15,7 @@
   let action = '';
 
   segments.hidden = false;
+  tab.hidden = false;
   for (const button of segments.querySelectorAll('button')) button.disabled = false;
 
   function render() {

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PocketSSH Desktop Development</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="select.css">
   <link rel="stylesheet" href="authenticator-preview.css">
   <script defer src="authenticator-preview.js"></script>
   <link rel="stylesheet" href="startup-preview.css">
@@ -31,7 +32,7 @@
     <label class="workspace-search">
       <span aria-hidden="true">⌕</span>
       <input id="host-search" type="search" aria-label="搜索工作区" placeholder="搜索">
-      <kbd aria-hidden="true">⌘K</kbd>
+      <kbd id="workspace-search-shortcut" aria-hidden="true">⌘K</kbd>
     </label>
     <div class="workspace-tree" id="workspace-tree" tabindex="0" aria-label="项目列表">
       <p id="workspace-layout-status" class="preview-note" role="status"></p>
@@ -49,8 +50,8 @@
       </div>
     </template>
     <footer class="workspace-footer">
-      <button id="settings-button" type="button" class="plain-button">⚙ 设置</button>
-      <button id="workspace-sync" class="plain-button" type="button" hidden><span aria-hidden="true">↻</span> 同步</button>
+      <button id="settings-button" type="button" class="plain-button"><span class="desktop-symbol" data-symbol="settings" aria-hidden="true">⚙</span><span>设置</span></button>
+      <button id="workspace-sync" class="plain-button" type="button" hidden><span class="desktop-symbol" data-symbol="sync" aria-hidden="true">↻</span><span>同步</span></button>
       <button id="unlock-workspace" type="button" class="plain-button">解锁副本</button>
       <button id="add-host" type="button" class="plain-button" hidden>添加主机</button>
     </footer>
@@ -244,7 +245,7 @@
           <ul id="sql-completions" role="listbox" aria-label="SQL 补全" hidden></ul>
         </div>
       </div>
-      <div class="sql-divider" role="separator" aria-label="SQL 编辑区高度" aria-orientation="horizontal" aria-valuemin="100" aria-valuemax="420" aria-valuenow="246" tabindex="0" hidden></div>
+      <div class="sql-divider" role="separator" aria-label="SQL 编辑区高度" aria-orientation="horizontal" aria-valuemin="100" aria-valuemax="720" aria-valuenow="340" tabindex="0" hidden></div>
       <div class="database-results">
         <table><thead><tr><th>id</th><th>name</th><th>status</th><th class="database-filler" aria-hidden="true"></th></tr></thead>
           <tbody></tbody>
@@ -259,8 +260,8 @@
   </template>
   <template id="note-workspace">
     <section class="note-workspace-preview">
-      <header class="feature-bar"><strong>▤ 便签示例</strong><span class="note-readonly" hidden>只读</span><div class="segments"><button type="button" aria-pressed="true">实时编辑</button><button type="button" aria-pressed="false">源码</button></div><button type="button" data-note-outline aria-expanded="false">大纲</button><button type="button" data-note-draft aria-pressed="false">试用编辑</button>
-        <details class="note-menu"><summary aria-label="便签操作">⋯</summary><div><button type="button" disabled>保存</button><button type="button" data-note-metadata>编辑便签</button><button type="button" data-note-import>导入 Markdown…</button><button type="button" data-note-export>导出 Markdown…</button></div></details>
+      <header class="feature-bar"><strong data-note-title>▤ 便签示例</strong><span class="note-readonly" hidden>只读</span><div class="segments"><button type="button" aria-pressed="true">实时编辑</button><button type="button" aria-pressed="false">源码</button></div><button type="button" data-note-outline aria-expanded="false">大纲</button><button type="button" data-note-draft aria-pressed="false">试用编辑</button>
+        <details class="note-menu"><summary aria-label="便签操作">⋯</summary><div><button type="button" data-note-save disabled>保存</button><button type="button" data-note-metadata>编辑便签</button><button type="button" data-note-import>导入 Markdown…</button><button type="button" data-note-export>导出 Markdown…</button></div></details>
       </header>
       <div class="note-draft-pane" hidden></div>
       <p class="note-draft-status" role="status" hidden></p>
@@ -303,10 +304,10 @@
   <dialog id="settings-dialog" class="settings-sheet">
     <aside class="settings-nav" aria-label="设置类别">
       <strong>设置</strong>
-      <button type="button" data-settings="appearance" aria-current="true">◐ 外观</button>
-      <button type="button" data-settings="terminal">⌨ 终端</button>
-      <button type="button" data-settings="sync">↻ 同步</button>
-      <button type="button" data-settings="about">ⓘ 关于</button>
+      <button type="button" data-settings="appearance" aria-current="true"><span class="desktop-symbol" data-symbol="appearance" aria-hidden="true">◐</span><span>外观</span></button>
+      <button type="button" data-settings="terminal"><span class="desktop-symbol" data-symbol="terminal" aria-hidden="true">⌨</span><span>终端</span></button>
+      <button type="button" data-settings="sync"><span class="desktop-symbol" data-symbol="sync" aria-hidden="true">↻</span><span>同步</span></button>
+      <button type="button" data-settings="about"><span class="desktop-symbol" data-symbol="about" aria-hidden="true">ⓘ</span><span>关于</span></button>
     </aside>
     <section class="settings-content">
       <header class="settings-header"><h2 id="settings-title">外观</h2><button type="button" class="icon-button" data-dismiss="settings-dialog" aria-label="关闭">⊗</button></header>
@@ -401,11 +402,21 @@ Documents  Downloads  README.md
       </div>
     </section>
   </dialog>
-  <dialog id="onedrive-rebuild">
+  <dialog id="s3-key-confirmation" class="native-sheet" aria-labelledby="s3-key-confirmation-title">
     <form method="dialog">
-      <h2>重建 OneDrive 同步空间</h2>
-      <p>用本机资料重建当前 OneDrive App Folder 的 PocketSSH 同步空间。</p>
-      <div class="actions"><button value="cancel" autofocus>取消</button><button value="rebuild">重建</button></div>
+      <h2 id="s3-key-confirmation-title">验证统一加密密码</h2>
+      <label>统一加密密码<input type="password" autocomplete="off" required autofocus></label>
+      <div class="actions">
+        <button type="button" value="cancel">取消</button>
+        <button type="submit" class="primary-button" value="verify">验证</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="onedrive-rebuild" class="native-sheet" aria-labelledby="onedrive-rebuild-title" aria-describedby="onedrive-rebuild-warning">
+    <form method="dialog">
+      <h2 id="onedrive-rebuild-title">重建 OneDrive 同步空间</h2>
+      <p id="onedrive-rebuild-warning">重建会以本机资料替换云端副本。仅存在于云端的资料不会合并。其他设备需要使用新版客户端和相同密码。</p>
+      <div class="actions"><button value="cancel" autofocus>取消</button><button value="rebuild">用本机资料重建</button></div>
     </form>
   </dialog>
   <dialog id="host-dialog">

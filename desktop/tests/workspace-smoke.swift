@@ -39,14 +39,55 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         config.setURLSchemeHandler(WorkspaceFixtureAssets(directory:directory), forURLScheme:"pocketssh-fixture")
         config.userContentController.addUserScript(WKUserScript(source: """
         window.calls = []
+        const oneDriveSettingsFixture = location.search === '?onedrive-settings'
+        if (oneDriveSettingsFixture) window.__pocketsshSettings = {section: 'sync', unlocked: true}
+        let oneDriveConnected = false
+        let cancelOneDriveLogin
         window.PocketSSHAbout = { preview: true }
         window.__TAURI__ = {core:{async invoke(command,args = {}) {
           const visible = {...args}; delete visible.password; delete visible.credential
+          if (command === 'workspace_s3') {
+            visible.request = {action:args.request.action}
+          }
           if (command === "save_host") {
             const {credential, ...draft} = args.draft
             visible.draft = {...draft, hasCredential: Boolean(credential?.password || credential?.pem)}
           }
           calls.push([command,visible])
+          if (command === 'workspace_s3_auto_state' && window.holdQuitSyncState)
+            return await new Promise(resolve => {
+              window.resumeQuitSyncState = () => resolve({available:false, enabled:false})
+            })
+          if (oneDriveSettingsFixture) {
+            if (command === 'workspace_s3_settings')
+              return {endpoint:'https://fixture.example.test',bucket:'fixture-bucket',savedKeys:true}
+            if (command === 'workspace_s3_saved_key') return 'synthetic-key'
+            if (command === 'workspace_s3') {
+              if (!window.s3CommitFixture) throw Error('isolated connection failure')
+              return {projects:{},error:'isolated post-commit refresh failure'}
+            }
+            if (command === 'workspace_onedrive_status') return oneDriveConnected
+            if (command === 'workspace_onedrive_login') {
+              if (window.holdOneDriveLogin) {
+                await new Promise((resolve, reject) => {
+                  cancelOneDriveLogin = () => reject(Error('OneDrive 登录已取消'))
+                })
+              }
+              oneDriveConnected = true
+              return
+            }
+            if (command === 'workspace_onedrive_cancel') return cancelOneDriveLogin?.()
+            if (command === 'workspace_onedrive_disconnect') {
+              oneDriveConnected = false
+              return
+            }
+            if (command === 'workspace_onedrive_sync') {
+              if (args.action === 'sync' && window.requireOneDriveRebuild)
+                return {error:'模拟的远端不兼容', rebuildSuggested:true}
+              return {}
+            }
+            if (command === 'workspace_s3_auto_state') return {available:false, enabled:false}
+          }
           if (command === "save_host") return calls.filter(c=>c[0]==="save_host").map((c,i)=>({...c[1].draft,id:"new-host-"+i}))
           if(command==="preview_note_panel") {
             if(window.cancelNotePanel) return null
@@ -106,6 +147,8 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
               window.delayDatabaseFixture = false
               await new Promise(resolve => setTimeout(resolve, 250))
             }
+            if (op === "query" && args.request.sql === "SELECT failed_fixture")
+              throw Error("isolated query failure")
             if (op === "query" || op === "preview") return {
               columns:op === "query" && args.request.sql === "SELECT 42"
                 ? [{name:"Real result"},{name:"Other"}] : [{name:"Real result"}],
@@ -117,6 +160,8 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
             return {}
           }
           if (command === "database_export_csv") return true
+          if (command === "read_authenticator_sidebar_codes")
+            return Object.fromEntries(args.ids.map(id=>[id,{code:"12345678",remaining:4}]))
           if(command==="save_note") {
             if (window.rejectNoteSave) throw Error("isolated write failure")
             if (args.id === "note-id" && args.text.includes("attachment://")) window.imageNoteBody = args.text
@@ -132,7 +177,10 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
           if(args.op==="frame") {
             const trusted=args.id>=3 || calls.some(c=>c[1].op==="trust" && c[1].id===args.id)
             return {status:trusted?"已连接":"验证",needsTrust:!trusted,fingerprint:"fixture",
-              revision:trusted?2:1,ended:false,cells:[[0,0,"<b>",0xffffff,0x12151c,false,false,false]],cursor:[0,0]}
+              revision:trusted?2:1,ended:false,cells:[
+                [0,0,"<",0xe5e5e5,0x12151c,false,false,false],
+                [0,1,"b>",0x12151c,0xe5e5e5,false,false,false]
+              ],cursor:[0,3]}
           }
           return {}
         }}}
@@ -201,7 +249,7 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
             if (event.data?.type === 'editor-write') {
               const node = document.querySelector('article .tiptap')
               node.editor.commands.insertContent(event.data.text)
-              document.querySelector('[data-tool="save"]').click()
+              if (!event.data.deferSave) document.querySelector('[data-tool="save"]').click()
               return
             }
             if (event.data?.type !== 'editor-smoke') return
@@ -410,6 +458,19 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         search.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))
         await until(()=>find("tabs").children.length===3)
         await until(()=>find("output").textContent==="<b>")
+        const terminalTheme = document.documentElement.classList
+        const lightBefore = terminalTheme.contains("light")
+        for (const [light, foreground, background] of [
+          [true, "rgb(32, 35, 38)", "rgb(250, 251, 247)"],
+          [false, "rgb(229, 229, 229)", "rgb(18, 25, 32)"]
+        ]) {
+          terminalTheme.toggle("light", light)
+          const [normal, reversed] = [...find("output").children].map(node=>getComputedStyle(node))
+          if (normal.color !== foreground || getComputedStyle(find("screen")).backgroundColor !== background ||
+              reversed.color !== background || reversed.backgroundColor !== foreground)
+            throw Error("terminal normal and reverse colors did not follow the theme")
+        }
+        terminalTheme.toggle("light", lightBefore)
         const savedCall=calls.find(c=>c[0]==="connect_saved")
         if(Object.keys(savedCall[1]).join()!=="id" || savedCall[1].id!=="test-host") throw Error("saved host request leaked data")
         const sshTabs = [...find("tabs").querySelectorAll("[data-session-tab]")]
@@ -444,15 +505,8 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         if (activeBounds.right > tabsBounds.right + 1 || activeBounds.left < tabsBounds.left - 1)
           throw Error("active note tab is clipped")
         const noteView = find("note-editor-view")
-        if (noteView.querySelector(".note-readonly").textContent !== "草稿") throw Error("note did not open in the shared editor")
-        noteView.querySelector("[data-note-draft]").click()
-        if (noteView.querySelector(".note-readonly").textContent !== "只读") throw Error("read-only note label missing")
-        noteView.querySelector("[data-note-find]").click()
-        noteView.querySelector("input[type=search]").value = "<b>"
-        noteView.querySelector("input[type=search]").dispatchEvent(new Event("input"))
-        if (noteView.querySelector("mark[data-active]")?.textContent !== "<b>") throw Error("note search did not highlight literal text")
-        noteView.querySelector("[data-note-find-close]").click()
-        noteView.querySelector("[data-note-draft]").click()
+        if (!noteView.querySelector("[data-note-draft]").hidden || !noteView.querySelector(".note-readonly").hidden)
+          throw Error("opened note still offers a read-only mode")
         try { await until(()=>noteView.querySelector(".note-draft-pane").dataset.ready==="true") }
         catch(error) { throw Error(String(error) + " " + JSON.stringify(window.draftDiagnostics)) }
         if (noteView.querySelector(".note-draft-pane iframe").getAttribute("sandbox") !== "allow-scripts")
@@ -534,12 +588,9 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         document.querySelector('[data-theme="dark"]').click()
         noteView.querySelector(".segments button:last-child").click()
         noteView.querySelector(".segments button:first-child").click()
-        noteView.querySelector("[data-note-draft]").click()
-        noteView.querySelector("[data-note-metadata]").click()
+        noteView.querySelector("button[data-note-title]").click()
         if (!find("project-preview").open || find("project-title").textContent !== "编辑便签") throw Error("note metadata form did not open")
         find("project-preview").querySelector("[data-dismiss]").click()
-        find("note-editor-view").querySelector("[data-note-outline]").click()
-        if (find("note-editor-view").querySelector(".note-outline").hidden) throw Error("saved note outline did not open")
         const originalNoteRow = [...find("hosts").querySelectorAll("[data-project-row]")]
           .find(row=>row.getAttribute("aria-label").startsWith("Local note"))
         const openNoteMenu = row => row.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))
@@ -565,11 +616,10 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         noteMenuAction("删除").click()
         if (find("project-delete-confirm").disabled) throw Error("saved copy cannot be deleted")
         find("project-delete-preview").querySelector("[data-dismiss]").click()
-        find("tabs").querySelector('[aria-label="关闭 Local note 副本"]').click()
-        projectRow("note-id").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))
+        document.dispatchEvent(new KeyboardEvent("keydown", {key:"w", metaKey:true, bubbles:true, cancelable:true}))
         await until(()=>find("tabs").querySelector('[aria-current=true]')?.textContent === "Local note")
-        const noteToggle = find("note-editor-view").querySelector("[data-note-draft]")
-        if (noteToggle.getAttribute("aria-pressed") === "false") noteToggle.click()
+        if (document.activeElement !== find("tabs").querySelector('[aria-current=true]'))
+          throw Error("closing the active note with Command-W did not focus the remaining note")
         window.rejectNoteSave = true
         const beforeFailure = calls.filter(([command])=>command==="save_note").length
         draftFrame.contentWindow.postMessage({type:"editor-write",text:"retry fixture"}, "*")
@@ -579,11 +629,28 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         find("tabs").querySelector('[aria-label="关闭 Local note"]').click()
         await until(()=>calls.filter(([command])=>command==="save_note").length > beforeClose)
         if (!find("tabs").querySelector('[aria-label="关闭 Local note"]')) throw Error("failed save closed the note")
-        window.rejectNoteSave = false
         await window.flushNotesBeforeExit()
-        if (!calls.some(([command])=>command==="quit_startup")) throw Error("explicit quit did not finish")
+        if (!calls.some(([command,args])=>command==="finish_workspace_exit" && args.proceed === false))
+          throw Error("failed save did not cancel native termination")
+        window.rejectNoteSave = false
+        const beforeQuit = calls.length
+        window.holdQuitSyncState = true
+        const quit = window.flushNotesBeforeExit()
+        await until(()=>window.resumeQuitSyncState)
+        draftFrame.contentWindow.postMessage({type:"editor-write",text:"last edit during sync lookup",deferSave:true}, "*")
+        await until(()=>[...find("note-editor-view").querySelectorAll(".note-draft-status")].some(status=>status.textContent.includes("有未保存")))
+        window.holdQuitSyncState = false
+        window.resumeQuitSyncState()
+        await quit
+        document.body.inert = false
+        const quitCalls = calls.slice(beforeQuit).map(([command]) => command)
+        if (quitCalls[0] !== "wait_for_workspace_sync" || quitCalls.indexOf("save_note") < 1)
+          throw Error("explicit quit did not wait for workspace sync before saving the draft")
+        if (!calls.some(([command,args])=>command==="finish_workspace_exit" && args.proceed)) throw Error("explicit quit did not finish")
         if (!calls.some(([command,args])=>command==="save_note" && args.text.includes("retry fixture")))
           throw Error("retry lost the latest note draft")
+        if (!calls.slice(beforeQuit).filter(([command])=>command==="save_note").at(-1)?.[1].text.includes("last edit during sync lookup"))
+          throw Error("explicit quit lost an edit made during sync lookup")
         find("tabs").querySelector('[aria-label="关闭 Local note"]').click()
         await until(()=>!find("terminal").hidden)
         projectRow("note-id").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))
@@ -597,11 +664,22 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
             requests: calls.filter(([command])=>command==="read_note" || command==="read_note_image").slice(-5)
           }))
         }
-        reopenedNote().querySelector("[data-note-draft]").click()
         await until(()=>reopenedNote()?.querySelector(".note-draft-pane")?.dataset.ready === "true")
         window.draftState = null
         reopenedNote().querySelector("iframe").contentWindow.postMessage({type:"editor-image-check"}, "*")
         await until(()=>window.draftState?.imageLoaded)
+        const noteInEditor = reopenedNote()
+        noteInEditor.querySelector("iframe").contentWindow.postMessage({type:"editor-write",text:"last menu edit",deferSave:true}, "*")
+        await until(()=>noteInEditor.querySelector(".note-draft-status").textContent.includes("有未保存"))
+        const menuSave = noteInEditor.querySelector("[data-note-save]")
+        if (menuSave.disabled) throw Error("saved note menu cannot save")
+        window.rejectNoteSave = true
+        menuSave.click()
+        const noteStatus = noteInEditor.querySelector(".note-draft-status")
+        await until(()=>!noteStatus.hidden && noteStatus.textContent.includes("草稿已保留"))
+        window.rejectNoteSave = false
+        menuSave.click()
+        await until(()=>!noteStatus.hidden && noteStatus.textContent.includes("便签已保存"))
         find("tabs").querySelector('[aria-label="关闭 Local note"]').click()
         await until(()=>!find("terminal").hidden)
         find("host-search").value = ""
@@ -778,8 +856,10 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
           throw Error("SQL export preview lost quote, null or line-ending handling")
         find("database-export-preview").close()
         const separator = document.querySelector(".sql-divider")
+        const initialSqlHeight = previewSql.closest(".database-sql").offsetHeight
+        if (initialSqlHeight !== 340) throw Error("SQL editor did not open at the larger default height")
         separator.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}))
-        if (separator.getAttribute("aria-valuenow") !== "254") throw Error("SQL separator keyboard resize did not work")
+        if (separator.getAttribute("aria-valuenow") !== String(initialSqlHeight + 8)) throw Error("SQL separator keyboard resize did not work")
         search.value = ""
         search.dispatchEvent(new Event("input"))
         const previewTab = title => [...find("tabs").querySelectorAll("button[aria-current]")].find(tab=>tab.textContent===title)
@@ -1158,6 +1238,16 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         delete navigator.clipboard
         dbTab.view.querySelector(".database-sql [data-db-export]").click()
         await until(()=>calls.some(([command,args])=>command==="database_export_csv" && args.csv.includes("database fixture row") && args.engine==="postgres" && !args.preview))
+        const exportButton = dbTab.view.querySelector(".database-sql [data-db-export]")
+        const runAll = dbTab.view.querySelector(".database-sql .feature-bar button:nth-child(2)")
+        sqlEditor.value = "SELECT failed_fixture"
+        runAll.click()
+        await until(()=>dbTab.view.querySelector(".database-notice").textContent.includes("isolated query failure"))
+        if (!exportButton.disabled || dbTab.view.querySelector("tbody").textContent)
+          throw Error("failed query left stale results available for export")
+        sqlEditor.value = "SELECT 42"
+        runAll.click()
+        await until(()=>!exportButton.disabled && dbTab.view.querySelector("tbody").textContent.includes("database fixture row"))
         connectDatabaseFixture()
         await until(()=>!find("project-preview").open)
         if (previewProject !== dbTab || calls.filter(([command,args])=>command==="database" && args.request.op==="open").length !== 1)
@@ -1167,16 +1257,35 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         const savedDatabaseRow = projectRow("database-saved-fixture")
         if (!savedDatabaseRow) throw Error("saved database profile missing from the tree")
         savedDatabaseRow.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))
+        if (find("project-preview").open) throw Error("opening a saved database flashed the project dialog")
         await until(()=>calls.some(([command,args])=>command==="database" && args.request.op==="open_saved" &&
           args.request.profileID==="database-saved-fixture"))
         await until(()=>previewProject?.databaseHandle === 77 && previewProject !== dbTab)
         closeProjectWorkspace(previewProject)
         select(terminalBeforeDatabase)
+        const sidebarAuth = {id:"sidebar-auth-fixture",title:"Saved sidebar authenticator",kind:"auth",persistent:true,digits:8,group:"未分组"}
+        const hasFocus = document.hasFocus
+        document.hasFocus = () => true
+        workspacePreviewProjects.push(sidebarAuth)
+        renderHosts()
+        try {
+          const row = projectRow(sidebarAuth.id)
+          row.scrollIntoView({block:"nearest"})
+          scheduleWorkspaceCodes()
+          await until(()=>row.querySelector(".row-auth-code.expiring")?.textContent === "12345678")
+          window.dispatchEvent(new Event("blur"))
+          if (row.querySelector(".row-auth-code").textContent !== "••••••••")
+            throw Error("saved sidebar code did not mask on blur")
+        } finally {
+          workspacePreviewProjects = workspacePreviewProjects.filter(item=>item!==sidebarAuth)
+          document.hasFocus = hasFocus
+          renderHosts()
+        }
         const liveBeforeHide = [...sessions.values()].some(session => !session.frame?.ended)
         const statusBeforeHide = find("status").textContent
         const outputBeforeHide = find("output").textContent
         const hidesBefore = calls.filter(([command])=>command==="hide_main_after_notes").length
-        const quitsBefore = calls.filter(([command])=>command==="quit_startup").length
+        const quitsBefore = calls.filter(([command])=>command==="finish_workspace_exit").length
         openProjectPreview("postgres", "Window draft")
         const retainedSql = previewProject
         const retainedEditor = retainedSql.view.querySelector(".database-sql textarea")
@@ -1194,11 +1303,11 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         closeProjectWorkspace(retainedSql)
         if (!liveBeforeHide || [...sessions.values()].some(session => !session.frame?.ended) ||
             calls.filter(([command])=>command==="hide_main_after_notes").length !== hidesBefore + 1 ||
-            calls.filter(([command])=>command==="quit_startup").length !== quitsBefore)
+            calls.filter(([command])=>command==="finish_workspace_exit").length !== quitsBefore)
           throw Error("main-window close: live=" + liveBeforeHide + ", ended=" +
             [...sessions.values()].map(session=>session.frame?.ended).join(",") +
             ", hides=" + (calls.filter(([command])=>command==="hide_main_after_notes").length - hidesBefore) +
-            ", quits=" + (calls.filter(([command])=>command==="quit_startup").length - quitsBefore) +
+            ", quits=" + (calls.filter(([command])=>command==="finish_workspace_exit").length - quitsBefore) +
             ", error=" + find("error").textContent)
         window.resumeWorkspaceWindow()
         const events=calls.filter(c=>c[1].op==="input")
@@ -1365,6 +1474,171 @@ final class WorkspaceFixtureAssets: NSObject, WKURLSchemeHandler {
         button.click()
         await wait()
         if (document.getElementById('release').textContent !== '下载新版本') throw Error('About update action missing')
+        """, arguments:[:], in:nil, contentWorld:.page)
+        tested.load(URLRequest(url:URL(string:"pocketssh-fixture://localhost/index.html?onedrive-settings")!))
+        for _ in 0..<100 {
+            if (try? await tested.evaluateJavaScript("location.search === '?onedrive-settings' && document.readyState === 'complete'") as? Bool) == true { break }
+            try await Task.sleep(for:.milliseconds(30))
+        }
+        _ = try await tested.callAsyncJavaScript("""
+        const savedKey = document.getElementById('sync-secret-key')
+        const accessKey = document.getElementById('sync-access-key')
+        const copyKey = savedKey.parentElement.querySelector('[data-sync-copy]')
+        for (let i = 0; i < 50 && copyKey.disabled; i++) await new Promise(resolve=>setTimeout(resolve,20))
+        for (const field of [savedKey, accessKey]) {
+          field.value = crypto.randomUUID()
+          field.type = 'text'
+        }
+        await runWorkspaceSync('test')
+        if ([savedKey, accessKey].some(field=>!field.value) ||
+            !document.getElementById('sync-preview-status').textContent.includes('isolated connection failure'))
+          throw Error('failed S3 connection test discarded unsaved credentials')
+        window.s3CommitFixture = true
+        const syncPassword = document.getElementById('sync-password')
+        const passwordConfirmation = document.getElementById('sync-password-confirm')
+        syncPassword.value = passwordConfirmation.value = crypto.randomUUID()
+        await runWorkspaceSync('sync')
+        window.dispatchEvent(new Event('blur'))
+        if ([savedKey, accessKey].some(field=>field.value || field.type !== 'password') ||
+            syncPassword.value || passwordConfirmation.value ||
+            !document.getElementById('sync-preview-status').textContent.includes('isolated post-commit refresh failure'))
+          throw Error('S3 commit with a refresh failure did not clear credentials and preserve the warning')
+        copyKey.click()
+        const keyConfirmation = document.getElementById('s3-key-confirmation')
+        if (!keyConfirmation.open) throw Error('saved S3 key copy did not ask for password verification')
+        keyConfirmation.close('cancel')
+        await new Promise(resolve=>setTimeout(resolve,50))
+        if (window.calls.some(([command])=>command==='workspace_s3_copy_key'))
+          throw Error('canceling S3 key verification changed the clipboard')
+        copyKey.click()
+        keyConfirmation.querySelector('input').value = crypto.randomUUID()
+        keyConfirmation.close('verify')
+        for (let i = 0; i < 50 && !window.calls.some(([command])=>command==='workspace_s3_copy_key'); i++)
+          await new Promise(resolve=>setTimeout(resolve,20))
+        if (savedKey.value || savedKey.type !== 'password' ||
+            !window.calls.some(([command,args])=>command==='workspace_s3_copy_key' &&
+              args.field==='secret' && args.value===null && args.bucket==='fixture-bucket') ||
+            window.calls.some(([command])=>command==='workspace_s3_saved_key'))
+          throw Error('copying a saved S3 key bypassed the native masked-key route')
+        const revealKey = savedKey.parentElement.querySelector('[data-sync-reveal]')
+        const revealSavedKey = async () => {
+          revealKey.click()
+          keyConfirmation.querySelector('input').value = crypto.randomUUID()
+          keyConfirmation.close('verify')
+          for (let i = 0; i < 50 && savedKey.type !== 'text'; i++) await new Promise(resolve=>setTimeout(resolve,20))
+          if (savedKey.value !== 'synthetic-key' || savedKey.type !== 'text') throw Error('verified S3 key did not reveal')
+        }
+        await revealSavedKey()
+        window.dispatchEvent(new Event('blur'))
+        if (savedKey.value || savedKey.type !== 'password') throw Error('window blur did not clear the revealed S3 key')
+        const originalTimeout = window.setTimeout
+        let expireKey
+        window.setTimeout = (action, delay, ...args) => {
+          if (delay === 30000) { expireKey = action; return 0 }
+          return originalTimeout(action, delay, ...args)
+        }
+        try {
+          await revealSavedKey()
+          if (!expireKey) throw Error('revealed S3 key has no expiry timer')
+          expireKey()
+          if (savedKey.value || savedKey.type !== 'password') throw Error('expiry did not clear the revealed S3 key')
+        } finally {
+          window.setTimeout = originalTimeout
+        }
+        const tab = document.querySelector('[data-sync=onedrive]')
+        const panel = document.querySelector('[data-sync-panel=onedrive]')
+        const login = panel.querySelector('[data-sync-action=login]')
+        const cancel = panel.querySelector('[data-onedrive-cancel]')
+        const disconnect = panel.querySelector('[data-sync-action=disconnect]')
+        const sync = panel.querySelector('[data-sync-action=sync]')
+        const tick = () => new Promise(resolve => setTimeout(resolve, 25))
+        if (getComputedStyle(document.querySelector('.settings-header')).display !== 'none')
+          throw Error('native settings still shows the duplicate header')
+        if (tab.hidden || tab.parentElement.hidden || tab.disabled ||
+            !document.querySelector('[data-sync-demo] select').disabled)
+          throw Error('production settings hid OneDrive or exposed preview controls')
+        tab.click()
+        await tick()
+        if (panel.hidden || login.hidden || login.disabled || !sync.hidden)
+          throw Error('signed-out OneDrive controls are incorrect')
+        window.holdOneDriveLogin = true
+        login.click()
+        await tick()
+        if (cancel.hidden || !login.disabled) throw Error('pending OneDrive login cannot be cancelled')
+        cancel.click()
+        await tick()
+        if (!cancel.hidden || !sync.hidden || login.disabled) throw Error('cancelled login changed account state')
+        window.holdOneDriveLogin = false
+        login.click()
+        await tick()
+        if (sync.hidden || disconnect.hidden || login.textContent !== '切换账号')
+          throw Error('OneDrive login did not enable the connected settings')
+        sync.click()
+        await tick()
+        if (!calls.some(([command, args]) => command === 'workspace_onedrive_sync' && args.action === 'sync'))
+          throw Error('OneDrive settings did not dispatch real sync IPC')
+        const rebuild = document.getElementById('onedrive-rebuild')
+        window.requireOneDriveRebuild = true
+        sync.click()
+        await tick()
+        if (!rebuild.open || getComputedStyle(rebuild).display === 'none' || rebuild.getBoundingClientRect().width <= 0 ||
+            !rebuild.textContent.includes('仅存在于云端的资料不会合并'))
+          throw Error('OneDrive rebuild confirmation is hidden or missing the data loss warning')
+        rebuild.querySelector('[value=cancel]').click()
+        await tick()
+        if (rebuild.open || calls.some(([command,args]) => command === 'workspace_onedrive_sync' && args.action === 'rebuild'))
+          throw Error('cancelling the confirmation dispatched OneDrive rebuild')
+        sync.click()
+        await tick()
+        rebuild.querySelector('[value=rebuild]').click()
+        await tick()
+        if (!calls.some(([command,args]) => command === 'workspace_onedrive_sync' && args.action === 'rebuild'))
+          throw Error('confirmed rebuild did not dispatch OneDrive rebuild IPC')
+        disconnect.click()
+        await tick()
+        if (!sync.hidden || !disconnect.hidden) throw Error('OneDrive settings stayed connected after disconnect')
+        return true
+        """, arguments:[:], in:nil, contentWorld:.page)
+        tested.customUserAgent = "PocketSSH fixture (Windows NT 10.0; Win64; x64)"
+        tested.load(URLRequest(url:URL(string:"pocketssh-fixture://localhost/index.html?windows-shortcuts")!))
+        for _ in 0..<120 {
+            if (try? await tested.evaluateJavaScript("location.search === '?windows-shortcuts' && document.readyState === 'complete'") as? Bool) == true { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        _ = try await tested.callAsyncJavaScript("""
+        const search = document.getElementById('host-search')
+        const input = document.getElementById('input')
+        const key = (target, key, shiftKey = false) => target.dispatchEvent(
+          new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey, bubbles: true, cancelable: true }))
+        key(document, 'k')
+        if (document.activeElement !== search ||
+            document.getElementById('workspace-search-shortcut').textContent !== 'Ctrl+K')
+          throw Error('Windows work area search shortcut did not focus the search field')
+        addSession(52, {address:'localhost',port:22}, 'Windows shortcut fixture', null, workspaceWindowGeneration)
+        sessions.get(52).frame = {status:'已连接'}
+        key(input, 'c')
+        key(input, 'w')
+        await sessions.get(52).inputQueue
+        if (!sessions.has(52) || !calls.some(([, args]) => args.op === 'input' && args.fields.text === String.fromCharCode(3)) ||
+            !calls.some(([, args]) => args.op === 'input' && args.fields.text === String.fromCharCode(23)))
+          throw Error('Windows workspace shortcuts intercepted SSH control characters')
+        Object.defineProperty(navigator, 'clipboard', { value: {readText: async () => 'first' + String.fromCharCode(10) + 'second'} })
+        input.focus()
+        key(input, 'C', true)
+        key(input, 'V', true)
+        await Promise.resolve()
+        const paste = document.getElementById('paste-dialog')
+        if (!paste.open) throw Error('Windows terminal paste shortcut skipped multiline confirmation')
+        paste.close()
+        const altGraph = new KeyboardEvent('keydown', {key:'@', ctrlKey:true, altKey:true, bubbles:true, cancelable:true})
+        Object.defineProperty(altGraph, 'getModifierState', {value: name => name === 'AltGraph'})
+        input.dispatchEvent(altGraph)
+        await sessions.get(52).inputQueue
+        if (altGraph.defaultPrevented || calls.filter(([, args]) => args.op === 'input').length !== 2)
+          throw Error('Windows clipboard or AltGr shortcut sent a terminal control character')
+        key(input, 'K', true)
+        if (document.activeElement !== search) throw Error('Windows terminal shortcut did not focus workspace search')
+        return true
         """, arguments:[:], in:nil, contentWorld:.page)
         print("PASS: SSH tabs, trust, IME, mixed project tree, shared Markdown editing, project menus, database, transfer preview, settings, authenticator and About UI")
         window.orderOut(nil)

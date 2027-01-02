@@ -393,6 +393,9 @@ pub fn start(mut config: Connect) -> Result<Value, String> {
    if !tokio::time::timeout(Duration::from_secs(30),auth).await.map_err(|_|"认证超时")??.success(){return Err("认证被拒绝".into());}
    drop(password);drop(pem);drop(passphrase);
    let mut channel=connection.channel_open_session().await.map_err(|_|"无法创建终端通道")?;
+   // Request UTF-8 character handling without changing the remote message language.
+   // Servers that disallow environment requests can still open the shell.
+   let _ = channel.set_env(false, "LC_CTYPE", "en_US.UTF-8").await;
    channel.request_pty(true,"xterm-256color",config.cols as u32,config.rows as u32,0,0,&[]).await.map_err(|_|"PTY 请求失败")?;
    // Wait for explicit request replies so shell refusal is not shown as connected.
    request_reply(&mut channel,&worker).await?;

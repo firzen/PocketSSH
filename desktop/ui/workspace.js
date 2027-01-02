@@ -10,10 +10,51 @@ async function invoke(command, args) {
 const workspaceLocale = window.PocketSSHLocalizationPreview
 const localize = workspaceLocale.localize
 const nativeSettings = window.__pocketsshSettings
+const windowsDesktop = navigator.userAgent.includes('Windows')
+const commandModifier = event => windowsDesktop
+  ? event.ctrlKey && !event.altKey && !event.metaKey
+  : event.metaKey
+const terminalWorkspaceShortcut = event => windowsDesktop && commandModifier(event) &&
+  event.shiftKey && /^[bfiknrtw]$/i.test(event.key)
+if (windowsDesktop) {
+  const paths = {
+    server: '<rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M6 7h1m-1 10h1m7-10h4m-4 10h4"/>',
+    database: '<ellipse cx="12" cy="5.5" rx="7" ry="3"/><path d="M5 5.5v13c0 1.7 3.1 3 7 3s7-1.3 7-3v-13M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>',
+    note: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h5"/>',
+    auth: '<circle cx="12" cy="12" r="9"/><path d="m11 7-2 10m6-10-2 10M8 10h9M7 14h9"/>',
+    appearance: '<path d="M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1-2.6H18a3 3 0 0 0 3-3c0-5-4-9-9-9Z"/><path d="M7 11h.1M9 7h.1m4-1h.1m4 3h.1"/>',
+    terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 8 4 4-4 4m6 0h4"/>',
+    sync: '<path d="M20 5v5h-5M4 19v-5h5m-4-4a7.5 7.5 0 0 1 12.5-4L20 10M4 14l2.5 4A7.5 7.5 0 0 0 19 14"/>',
+    about: '<circle cx="12" cy="12" r="9"/><path d="M12 8h.1M12 11v5"/>',
+    settings: '<path d="m10 3-.7 2.5-1.7 1-2.5-.7-2 3.4L5 11v2l-1.9 1.8 2 3.4 2.5-.7 1.7 1L10 21h4l.7-2.5 1.7-1 2.5.7 2-3.4L19 13v-2l1.9-1.8-2-3.4-2.5.7-1.7-1L14 3Z"/><circle cx="12" cy="12" r="3"/>',
+    close: '<path d="m5 5 14 14m0-14L5 19"/>',
+    connected: '<circle cx="12" cy="12" r="8" fill="black" stroke="none"/>',
+    disconnected: '<circle cx="12" cy="12" r="8"/>',
+    warning: '<path d="M12 3 22 21H2ZM12 9v5m0 3h.1"/>',
+  }
+  const root = document.documentElement
+  for (const [name, path] of Object.entries(paths)) {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + path + '</svg>'
+    root.style.setProperty('--symbol-' + name, 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")')
+  }
+  root.classList.add('native-symbols')
+} else if (/Mac/.test(navigator.platform)) {
+  nativeInvoke('workspace_macos_symbols').then(symbols => {
+    const root = document.documentElement
+    for (const [name, png] of Object.entries(symbols ?? {})) {
+      root.style.setProperty('--symbol-' + name, 'url("data:image/png;base64,' + png + '")')
+    }
+    if (symbols?.server) root.classList.add('native-symbols')
+  }).catch(() => {})
+}
 let aboutPanelMounted = false
 const byId = id => document.getElementById(id)
+if (windowsDesktop) byId('workspace-search-shortcut').textContent = 'Ctrl+K'
 const sessions = new Map()
 const input = byId('input')
+if (windowsDesktop) document.addEventListener('focusin', event => {
+  byId('workspace-search-shortcut').textContent = event.target === input ? 'Ctrl+Shift+K' : 'Ctrl+K'
+})
 const output = byId('output')
 const connectDialog = byId('connect-dialog')
 const vaultDialog = byId('vault-dialog')
@@ -45,6 +86,7 @@ let paintedFrame = Symbol()
 let workspaceHosts = []
 let workspaceUnlocked = false
 let workspaceArchiveOpen = false
+let workspaceWindowHidden = false
 const previewGroups = new Map()
 let draggedProject = null
 let draggedSession = null
@@ -55,6 +97,67 @@ const searchCollapsedGroups = new Set()
 const collapsedCategories = new Set()
 const searchCollapsedCategories = new Set()
 let categoryView = false
+const workspaceAuthenticatorRows = new Map()
+let workspaceCodeTimer
+let workspaceCodeGeneration = 0
+let workspaceCodePending = false
+
+function maskWorkspaceCode(code, digits) {
+  const mask = '•'.repeat(digits)
+  if (code.textContent !== mask) code.textContent = mask
+  code.classList.remove('expiring')
+}
+
+function workspaceCodesActive() {
+  return workspaceArchiveOpen && !workspaceWindowHidden && !document.hidden && document.hasFocus()
+}
+
+function scheduleWorkspaceCodes(delay = 0) {
+  if (!workspaceAuthenticatorRows.size || !workspaceCodesActive() || workspaceCodePending || workspaceCodeTimer != null) return
+  workspaceCodeTimer = setTimeout(refreshWorkspaceCodes, delay)
+}
+
+async function refreshWorkspaceCodes() {
+  workspaceCodeTimer = null
+  if (!workspaceCodesActive()) return
+  const generation = workspaceCodeGeneration
+  const viewport = byId('hosts').closest('.workspace-tree').getBoundingClientRect()
+  const visible = [...workspaceAuthenticatorRows].filter(([, { code, digits }]) => {
+    const rect = code.getBoundingClientRect()
+    const shown = rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom
+    if (!shown) maskWorkspaceCode(code, digits)
+    return shown
+  })
+  if (!visible.length) return
+  workspaceCodePending = true
+  try {
+    const codes = await invoke('read_authenticator_sidebar_codes', { ids: visible.map(([id]) => id) })
+    if (generation !== workspaceCodeGeneration || !workspaceCodesActive()) return
+    for (const [id, { code, digits }] of visible) {
+      if (workspaceAuthenticatorRows.get(id)?.code !== code) continue
+      const current = codes?.[id]
+      if (typeof current?.code !== 'string') {
+        maskWorkspaceCode(code, digits)
+        continue
+      }
+      if (code.textContent !== current.code) code.textContent = current.code
+      code.classList.toggle('expiring', current.remaining <= 5)
+    }
+  } catch {
+    for (const [, { code, digits }] of visible) maskWorkspaceCode(code, digits)
+  } finally {
+    workspaceCodePending = false
+    scheduleWorkspaceCodes(generation === workspaceCodeGeneration ? 1000 - Date.now() % 1000 : 0)
+  }
+}
+
+function maskWorkspaceCodes() {
+  workspaceCodeGeneration++
+  clearTimeout(workspaceCodeTimer)
+  workspaceCodeTimer = null
+  for (const { code, digits } of workspaceAuthenticatorRows.values()) maskWorkspaceCode(code, digits)
+}
+
 function activeCollapsedGroups(query) {
   if (categoryView) return query ? searchCollapsedCategories : collapsedCategories
   return query ? searchCollapsedGroups : collapsedGroups
@@ -69,7 +172,13 @@ function setCategoryView(enabled) {
   byId('category-view').setAttribute('aria-pressed', String(enabled))
   renderHosts()
 }
-const color = value => "#" + Number(value).toString(16).padStart(6, "0")
+const terminalForeground = 0xe5e5e5
+const terminalBackground = 0x12151c
+function terminalColor(value) {
+  if (value === terminalForeground) return 'var(--terminal-foreground)'
+  if (value === terminalBackground) return 'var(--terminal)'
+  return '#' + Number(value).toString(16).padStart(6, '0')
+}
 
 const terminal = (op, id, fields = {}) => invoke('terminal', { op, id, fields })
 function failure(error) {
@@ -98,12 +207,20 @@ async function closeNote(id) {
   detachNote(id)
 }
 function detachNote(id) {
+  const wasActive = !previewProject && selectedNote === id
   openNotes.get(id)?.unmountLocale?.()
   openNotes.get(id)?.view?.remove()
   openNotes.delete(id)
   if (selectedNote === id) selectedNote = null
   renderTabs()
+  const fallback = wasActive && !composing ? byId('tabs').lastElementChild?.firstElementChild : null
+  if (fallback) {
+    fallback.click()
+    focusAfterTabClose()
+    return
+  }
   renderFrame()
+  if (wasActive) focusAfterTabClose()
 }
 function reorderSession(from, target) {
   const order = [...sessions.values()]
@@ -142,6 +259,7 @@ function renderTabs() {
       }
     }
     tab.dataset.sessionTab = session.id
+    tab.dataset.sessionSymbol = sessionSymbol(session.frame)
     tab.draggable = true
     tab.ondragstart = event => {
       draggedSession = session.id
@@ -205,9 +323,12 @@ function renderFrame() {
   const surface = byId('project-workspace-preview')
   if (previewProject) {
     surface.hidden = false
-    const live = Boolean(previewProject.databaseIdentity)
-    localize(surface.querySelector('.preview-strip > span'), live ? '数据库工作区' : '界面预览')
-    localize(byId('close-project-workspace'), live ? '关闭连接' : '关闭预览')
+    const database = Boolean(previewProject.databaseIdentity)
+    const authenticator = previewProject.savedAuthenticator
+    const label = database ? '数据库工作区' : authenticator ? '验证器' : '界面预览'
+    localize(surface, database || authenticator ? label : '项目工作区界面预览', 'aria-label')
+    localize(surface.querySelector('.preview-strip > span'), label)
+    localize(byId('close-project-workspace'), database ? '关闭连接' : authenticator ? '关闭验证器' : '关闭预览')
   }
   const body = byId('project-workspace-body')
   const sidebar = byId('database-objects')
@@ -236,7 +357,6 @@ function renderFrame() {
       byId('note-editor-view').append(note.view)
       note.unmountLocale = workspaceLocale.mountTemplate('note-workspace', note.view)
       setupNoteView(note.view, note)
-      note.view.querySelector('[data-note-draft]').click()
     }
     for (const tab of openNotes.values()) {
       if (tab.view) tab.view.hidden = tab !== note
@@ -269,8 +389,8 @@ function renderFrame() {
     const nextStyle = [foreground, background, bold, underline, cursor].join()
     if (!run || style !== nextStyle) {
       run = document.createElement('span')
-      run.style.color = color(foreground)
-      if (background !== 0x12151c) run.style.backgroundColor = color(background)
+      if (foreground !== terminalForeground) run.style.color = terminalColor(foreground)
+      if (background !== terminalBackground) run.style.backgroundColor = terminalColor(background)
       if (bold) run.style.fontWeight = 'bold'
       if (underline) run.style.textDecoration = 'underline'
       if (cursor) run.className = 'cursor'
@@ -287,6 +407,18 @@ function renderFrame() {
 }
 function focusTerminal() {
   if (selected !== null && selectedNote === null && !previewProject && !document.querySelector('dialog[open]')) input.focus({ preventScroll: true })
+}
+function focusAfterTabClose() {
+  if (document.querySelector('dialog[open]')) return
+  const tabs = byId('tabs')
+  if (!tabs.querySelector('[aria-current=true]') && !composing) {
+    tabs.lastElementChild?.firstElementChild.click()
+  }
+  if (previewProject && previewProject.view.contains(document.activeElement)) return
+  focusTerminal()
+  if (document.activeElement === input) return
+  const target = tabs.querySelector('[aria-current=true]') ?? byId('toggle-sidebar')
+  target.focus({ preventScroll: true })
 }
 function select(id) {
   if (composing || !sessions.has(id)) return
@@ -307,10 +439,11 @@ async function closeSession(session) {
     const ids = [...sessions.keys()]
     const index = ids.indexOf(session.id)
     sessions.delete(session.id)
+    const wasActive = selected === session.id && selectedNote === null && !previewProject
     if (selected === session.id) selected = ids[index + 1] ?? ids[index - 1] ?? null
     renderTabs()
     renderFrame()
-    focusTerminal()
+    if (wasActive) focusAfterTabClose()
   } catch (error) { failure(error) }
 }
 
@@ -836,7 +969,7 @@ byId('history-retry').onclick = () => {
 historyQuery.oninput = () => { historyPosition = 0; renderHistory() }
 historyDialog.onkeydown = event => {
   if (event.isComposing || event.keyCode === 229) return
-  if (event.key === 'Enter' || (event.metaKey && event.key.toLowerCase() === 'g')) {
+  if (event.key === 'Enter' || (commandModifier(event) && event.key.toLowerCase() === 'g')) {
     event.preventDefault()
     renderHistory(event.shiftKey ? -1 : 1)
   }
@@ -1273,7 +1406,7 @@ function renderHosts() {
     ...workspaceNotes.map(item => ({ item, type: 'note', category: '便签', open: openNote, title: item.title, detail: 'Markdown', icon: '▤' })),
     ...workspacePreviewProjects.map(item => ({
       item, type: 'preview', category: item.kind === 'auth' ? '验证器' : '数据库', open: project => project.databaseProfile ? openSavedDatabase(project) : openProjectPreview(project.kind, project.title, project),
-      title: item.title, detail: item.kind === 'auth' ? '验证器' : projectViews[item.kind][0],
+      title: item.title, detail: item.kind === 'auth' ? (item.account ? 'TOTP · ' + item.account : '验证器') : projectViews[item.kind][0],
       icon: item.kind === 'auth' ? '⑥' : '◇'
     }))
   ].filter(project => [project.title, displayedGroup(project.item), project.detail]
@@ -1294,6 +1427,7 @@ function renderHosts() {
   if (!visibleProjects.some(({ item }) => item.id === selectedHost)) selectedHost = visibleProjects[0]?.item.id ?? null
 
   const tree = byId('hosts')
+  workspaceAuthenticatorRows.clear()
   tree.replaceChildren()
   for (const [name, entries] of groups) {
     const group = document.createElement('details')
@@ -1343,6 +1477,7 @@ function renderHosts() {
       })
       const mark = document.createElement('span')
       mark.className = 'row-mark'
+      mark.dataset.symbol = type === 'host' ? 'server' : type === 'note' ? 'note' : item.kind === 'auth' ? 'auth' : 'database'
       mark.setAttribute('aria-hidden', 'true')
       mark.textContent = icon
       const body = document.createElement('span')
@@ -1390,10 +1525,16 @@ function renderHosts() {
       row.dataset.projectRow = item.id
       if (item.kind === 'auth') {
         const code = document.createElement('span')
+        const digits = item.digits === 8 ? 8 : 6
         code.className = 'row-auth-code'
-        code.textContent = '••••••'
+        maskWorkspaceCode(code, digits)
         code.setAttribute('aria-hidden', 'true')
         row.append(code)
+        if (item.persistent) {
+          workspaceAuthenticatorRows.set(item.id, { code, digits })
+          code.id = 'workspace-code-' + item.id
+          row.setAttribute('aria-describedby', code.id)
+        }
       }
       row.setAttribute('aria-current', String(item.id === selectedHost))
       group.append(row)
@@ -1406,7 +1547,16 @@ function renderHosts() {
   const hasProjects = workspaceHosts.length + workspaceNotes.length + workspacePreviewProjects.length > 0
   localize(byId('empty-hint'), hasProjects ? '双击左侧项目，或选中后按回车。' : '添加 SSH、PostgreSQL 或 Markdown 便签。')
   byId('empty-new').hidden = hasProjects
+  scheduleWorkspaceCodes()
 }
+window.addEventListener('focus', () => scheduleWorkspaceCodes())
+window.addEventListener('blur', maskWorkspaceCodes)
+window.addEventListener('pagehide', maskWorkspaceCodes)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) maskWorkspaceCodes()
+  else scheduleWorkspaceCodes()
+})
+byId('hosts').closest('.workspace-tree').addEventListener('scroll', () => scheduleWorkspaceCodes(), { passive: true })
 const hostSearch = byId('host-search')
 let searchComposing = false
 hostSearch.addEventListener('compositionstart', () => { searchComposing = true })
@@ -1661,7 +1811,7 @@ function reportPreferenceError(error) {
     alert = document.createElement('p')
     alert.id = 'settings-preference-error'
     alert.setAttribute('role', 'alert')
-    byId('settings-title').after(alert)
+    settingsDialog.querySelector('.settings-content').prepend(alert)
   }
   alert.textContent = String(error)
 }
@@ -1681,7 +1831,6 @@ if (nativeSettings) {
   }
   document.documentElement.classList.add('settings-window')
   renderSavedPreferences(nativeSettings)
-  settingsDialog.querySelector('[data-dismiss]').onclick = () => invoke('close_settings').catch(failure)
   const syncScenario = ["sync-rebuild", "quit-sync", "quit-sync-error"].includes(nativeSettings.section)
   selectSettingsPanel(syncScenario ? "sync" : nativeSettings.section)
   if (nativeSettings.syncFixture) queueMicrotask(() => showSyncScenario(nativeSettings.section))
@@ -1713,18 +1862,37 @@ for (const control of settingsDialog.querySelectorAll('[data-sync]')) {
     for (const panel of settingsDialog.querySelectorAll('[data-sync-panel]')) panel.hidden = panel.dataset.syncPanel !== control.dataset.sync
   }
 }
+function confirmS3Key() {
+  const dialog = byId('s3-key-confirmation')
+  if (dialog.open) return Promise.resolve(null)
+  const password = dialog.querySelector('input')
+  dialog.querySelector('[value=cancel]').onclick = () => dialog.close()
+  dialog.returnValue = ''
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => {
+      const verified = dialog.returnValue === 'verify' ? password.value : null
+      password.value = ''
+      resolve(verified)
+    }, { once: true })
+    dialog.showModal()
+  })
+}
 for (const row of settingsDialog.querySelectorAll('.sync-credential')) {
   const field = row.querySelector('input')
   const reveal = row.querySelector('[data-sync-reveal]')
   const copy = row.querySelector('[data-sync-copy]')
-  async function savedCredential() {
-    return invoke('workspace_s3_saved_key', {
+  function credentialTarget() {
+    return {
       field: field.id === 'sync-access-key' ? 'access' : 'secret',
       endpoint: byId('sync-endpoint').value.trim(),
       bucket: byId('sync-bucket').value.trim()
-    })
+    }
   }
+  let maskTimer
+  let disclosureGeneration = 0
   function maskCredential() {
+    disclosureGeneration++
+    clearTimeout(maskTimer)
     if (field.dataset.savedReveal) {
       delete field.dataset.savedReveal
       field.value = ''
@@ -1741,30 +1909,48 @@ for (const row of settingsDialog.querySelectorAll('.sync-credential')) {
     if (field.type === 'text') { maskCredential(); return }
     try {
       if (!field.value) {
-        const value = await savedCredential()
-        if (field.value || syncBusy || !settingsDialog.open) return
+        const generation = disclosureGeneration
+        const target = credentialTarget()
+        const password = await confirmS3Key()
+        if (password === null || generation !== disclosureGeneration || !settingsDialog.open) return
+        const value = await invoke('workspace_s3_saved_key', { ...target, password })
+        if (generation !== disclosureGeneration || field.value || syncBusy || !settingsDialog.open) return
         field.value = value
         field.dataset.savedReveal = 'true'
         field.readOnly = true
       }
       field.type = 'text'
       reveal.setAttribute('aria-pressed', 'true')
+      clearTimeout(maskTimer)
+      maskTimer = setTimeout(maskCredential, 30000)
     } catch (error) { byId('sync-preview-status').textContent = String(error) }
   }
   copy.onclick = async () => {
     const status = byId('sync-preview-status')
     try {
-      await navigator.clipboard.writeText(field.value || await savedCredential())
+      const target = credentialTarget()
+      const value = field.value || null
+      const generation = disclosureGeneration
+      const password = value === null ? await confirmS3Key() : null
+      if (value === null && (password === null || generation !== disclosureGeneration || !settingsDialog.open)) return
+      if (realSyncSettings && /Mac/.test(navigator.platform)) {
+        await invoke('workspace_s3_copy_key', { ...target, value, password })
+      } else {
+        await navigator.clipboard.writeText(value ?? await invoke('workspace_s3_saved_key', { ...target, password }))
+      }
       status.textContent = window.PocketSSHLocalizationPreview.text('已复制')
-    } catch {
-      status.textContent = window.PocketSSHLocalizationPreview.text('无法复制')
+    } catch (error) {
+      status.textContent = error === '统一加密密码不正确'
+        ? window.PocketSSHLocalizationPreview.text(error) : window.PocketSSHLocalizationPreview.text('无法复制')
     }
   }
   for (const id of ['sync-endpoint', 'sync-bucket']) {
     byId(id).addEventListener('input', maskCredential)
   }
+  window.addEventListener('blur', maskCredential)
   settingsDialog.addEventListener('close', () => {
     field.value = ''
+    maskCredential()
     field.oninput()
   })
 }
@@ -1855,6 +2041,7 @@ function setSyncBusy(busy) {
 function markSavedS3Keys() {
   for (const id of ['sync-access-key', 'sync-secret-key']) {
     const field = byId(id)
+    field.value = ''
     field.dataset.savedKey = 'true'
     localize(field, '已保存，留空沿用', 'placeholder')
     field.oninput()
@@ -1894,6 +2081,13 @@ async function runWorkspaceSync(action, confirmedRequest) {
   syncStatus.textContent = action === 'test' ? '正在测试连接…' : action === 'rebuild' ? '正在重建云端…' : '正在同步…'
   try {
     const result = await invoke('workspace_s3', { request })
+    if (!result?.error || result.projects) {
+      markSavedS3Keys()
+      void loadS3AutoSetting()
+      if (action !== 'test') {
+        for (const field of syncPasswords) field.value = ''
+      }
+    }
     if (result?.error) {
       syncStatus.textContent = result.error
       if (action === 'sync' && result.rebuildSuggested) {
@@ -1912,14 +2106,9 @@ async function runWorkspaceSync(action, confirmedRequest) {
       }
       return
     }
-    markSavedS3Keys()
-    void loadS3AutoSetting()
     syncStatus.textContent = action === 'test'
       ? '连接成功。上传权限将在同步时验证。'
       : action === 'rebuild' ? '云端同步空间已重建。' : '工作区同步完成。'
-    if (action !== 'test') {
-      for (const field of syncPasswords) field.value = ''
-    }
     if (result?.rememberUpdateFailed) {
       syncRemember.checked = await invoke('workspace_s3_remember_password')
       syncStatus.textContent += '自动解锁凭据未能更新，下次启动可能需要手动输入新密码。'
@@ -2209,9 +2398,12 @@ async function saveDatabaseForm(fields, profile, connection) {
   return item
 }
 function openSavedDatabase(profile) {
-  openProjectForm(profile.kind, displayedGroup(profile), profile.title, profile)
-  byId('project-fields').querySelector('[data-db-save]').checked = false
-  byId('connect-database').click()
+  if (openingDatabase) return
+  const dialog = byId('project-preview')
+  const fields = byId('project-fields')
+  openProjectForm(profile.kind, displayedGroup(profile), profile.title, profile, false)
+  fields.querySelector('[data-db-save]').checked = false
+  openLiveDatabase(profile.kind, fields, dialog, profile, true)
 }
 let openingDatabase
 function databaseConnectionFields(kind, fields) {
@@ -2222,16 +2414,21 @@ function databaseConnectionFields(kind, fields) {
     ca: read('ca'), writable: read('mode') === 'readwrite', sshHostID: read('tunnel') || null,
   }
 }
-async function openLiveDatabase(kind, fields, dialog, profile) {
+async function openLiveDatabase(kind, fields, dialog, profile, direct = false) {
   if (openingDatabase) return
   const read = key => fields.querySelector('[data-db-field=' + key + ']').value
   const connection = databaseConnectionFields(kind, fields)
   const error = byId('project-group-error')
+  const password = fields.querySelector('[data-db-field=password]')
+  const showError = message => {
+    if (direct && !dialog.open) dialog.showModal()
+    error.textContent = message
+    error.hidden = false
+  }
   error.hidden = true
   if (!connection.host || !connection.user || !connection.database ||
       !Number.isInteger(connection.port) || connection.port < 1 || connection.port > 65535) {
-    error.textContent = '请填写主机地址、有效端口、用户名和数据库名。'
-    error.hidden = false
+    showError('请填写主机地址、有效端口、用户名和数据库名。')
     return
   }
   const identity = JSON.stringify([kind,connection.host,connection.port,connection.user,connection.database,connection.writable,connection.tls,connection.ca,connection.sshHostID])
@@ -2243,6 +2440,13 @@ async function openLiveDatabase(kind, fields, dialog, profile) {
     (profile.sshHostID ?? null) === connection.sshHostID
   const attempt = {}
   openingDatabase = attempt
+  const revision = workspaceRevision
+  const generation = workspaceWindowGeneration
+  const active = () => openingDatabase === attempt && !workspaceWindowHidden &&
+    workspaceRevision === revision && workspaceWindowGeneration === generation &&
+    password.isConnected && dialog.open !== direct
+  const status = byId('status')
+  if (direct) localize(status, '连接中')
   const connect = byId('connect-database')
   connect.disabled = true
   let handle
@@ -2250,7 +2454,7 @@ async function openLiveDatabase(kind, fields, dialog, profile) {
     if (!existing) {
       const { id: ticket } = await databaseAction('prepare')
       attempt.ticket = ticket
-      if (!dialog.open || openingDatabase !== attempt) {
+      if (!active()) {
         await databaseAction('abort', { ticket })
         return
       }
@@ -2259,10 +2463,10 @@ async function openLiveDatabase(kind, fields, dialog, profile) {
         : await databaseAction('open', { ticket, connection: { ...connection } })
       handle = result.id
     }
-    if (!dialog.open || openingDatabase !== attempt || workspaceWindowHidden) return
+    if (!active()) return
     const saved = !existing && fields.querySelector('[data-db-save]').checked ? await saveDatabaseForm(fields, profile, connection) : profile
-    if (!dialog.open || openingDatabase !== attempt || workspaceWindowHidden) return
-    dialog.close()
+    if (!active()) return
+    if (!direct) dialog.close()
     if (existing) {
       activateProjectPreview(existing)
     } else {
@@ -2274,15 +2478,13 @@ async function openLiveDatabase(kind, fields, dialog, profile) {
       handle = null
     }
   } catch (connectionError) {
-    if (dialog.open && openingDatabase === attempt) {
-      error.textContent = String(connectionError)
-      error.hidden = false
-    }
+    if (active()) showError(String(connectionError))
   } finally {
     connection.password = ''
-    fields.querySelector('[data-db-field=password]').value = ''
+    password.value = ''
     if (handle != null) await databaseAction('close', { id: handle }).catch(failure)
     if (openingDatabase === attempt) {
+      if (direct && status.textContent === workspaceLocale.text('连接中')) localize(status, '')
       openingDatabase = null
       connect.disabled = false
     }
@@ -2295,7 +2497,7 @@ function cancelDatabaseOpening() {
   byId('connect-database').disabled = false
   if (current.ticket != null) databaseAction('abort', { ticket: current.ticket }).catch(failure)
 }
-function openProjectForm(kind, group, existingName, profile) {
+function openProjectForm(kind, group, existingName, profile, show = true) {
   previewKind = kind
   const [title, subtitle, symbol, template, port] = projectViews[kind]
   const existingTitles = { auth: '编辑验证器', note: '编辑便签', folder: '重命名分组' }
@@ -2397,7 +2599,7 @@ function openProjectForm(kind, group, existingName, profile) {
           workspaceNotes = workspaceNotes.map(item => item.id === saved.id ? saved : item)
           if (opened) {
             Object.assign(opened, saved)
-            const heading = opened.view?.querySelector('header strong')
+            const heading = opened.view?.querySelector('[data-note-title]')
             if (heading) heading.textContent = '▤ ' + saved.title
           }
         } else {
@@ -2487,6 +2689,7 @@ function openProjectForm(kind, group, existingName, profile) {
     }
   }
   dialog.dataset.kind = kind
+  if (!show) return
   dialog.showModal()
   nameInput?.focus()
 }
@@ -2608,6 +2811,26 @@ function setupSqlEditor(field, suggestions) {
   })
   paint()
 }
+function setupSqlDivider(sql, separator) {
+  let sqlHeight = 340
+  function setSqlHeight(height) {
+    sqlHeight = Math.max(100, Math.min(720, Math.floor(window.innerHeight * 0.65), Math.round(height)))
+    sql.style.height = sqlHeight + 'px'
+    separator.setAttribute('aria-valuenow', String(sqlHeight))
+  }
+  separator.onpointerdown = event => {
+    if (event.button === 0) separator.setPointerCapture(event.pointerId)
+  }
+  separator.onpointermove = event => {
+    if (separator.hasPointerCapture(event.pointerId)) setSqlHeight(event.clientY - sql.getBoundingClientRect().top)
+  }
+  separator.onkeydown = event => {
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault()
+    setSqlHeight(sql.offsetHeight + (event.key === 'ArrowDown' ? 8 : -8))
+  }
+  setSqlHeight(sqlHeight)
+}
 function setupDatabasePreview(body, kind, objectTree, project) {
   const schema = kind === 'mysql' ? 'example' : 'public'
   const search = objectTree.querySelector('#database-object-search')
@@ -2647,24 +2870,7 @@ function setupDatabasePreview(body, kind, objectTree, project) {
   const sql = body.querySelector('.database-sql')
   const footer = body.querySelector('.database-footer')
   const separator = body.querySelector('.sql-divider')
-  let sqlHeight = 246
-  function setSqlHeight(height) {
-    sqlHeight = Math.max(100, Math.min(420, Math.round(height)))
-    sql.style.height = sqlHeight + 'px'
-    separator.setAttribute('aria-valuenow', String(sqlHeight))
-  }
-  separator.onpointerdown = event => {
-    if (event.button === 0) separator.setPointerCapture(event.pointerId)
-  }
-  separator.onpointermove = event => {
-    if (separator.hasPointerCapture(event.pointerId)) setSqlHeight(event.clientY - sql.getBoundingClientRect().top)
-  }
-  separator.onkeydown = event => {
-    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return
-    event.preventDefault()
-    setSqlHeight(sqlHeight + (event.key === 'ArrowDown' ? 8 : -8))
-  }
-  setSqlHeight(sqlHeight)
+  setupSqlDivider(sql, separator)
   body.querySelector('.database-tools strong').textContent = objectName
   const editor = sql.querySelector('textarea')
   editor.defaultValue = 'SELECT id, name, status FROM ' + objectName + ';'
@@ -2912,7 +3118,7 @@ function setupDatabasePreview(body, kind, objectTree, project) {
   stop.onclick = () => setPreviewState('57014')
   retry.onclick = () => setPreviewState('ready')
   body.querySelector('.database-preview').onkeydown = event => {
-    if (event.metaKey && event.key === '.' && !stop.disabled) {
+    if (commandModifier(event) && event.key === '.' && !stop.disabled) {
       event.preventDefault()
       stop.click()
     }
@@ -3243,15 +3449,14 @@ function setupDraftEditor(view, text, title, note, refreshReadView) {
       phrases: locale === 'en' ? {} : editorPhrases
     }
   }
-  toggle.onclick = () => {
-    const draftOpen = root.classList.toggle('note-draft-open')
+  function setDraftOpen(draftOpen) {
+    root.classList.toggle('note-draft-open', draftOpen)
     toggle.setAttribute('aria-pressed', String(draftOpen))
     localize(root.querySelector('.note-readonly'), draftOpen ? '草稿' : '只读')
     localize(root.querySelector('.segments button:first-child'), draftOpen ? '实时编辑' : '阅读预览')
     localize(toggle, draftOpen ? '返回只读' : '试用编辑')
     pane.hidden = !draftOpen
     status.hidden = !draftOpen
-    if (!draftOpen && persistent) refreshReadView(note.text)
     if (!draftOpen || frame) return
     localize(status, '正在加载编辑器…')
     frame = document.createElement('iframe')
@@ -3260,8 +3465,17 @@ function setupDraftEditor(view, text, title, note, refreshReadView) {
     frame.src = 'note-editor.html'
     pane.append(frame)
     setTimeout(() => {
-      if (!ready && pane.isConnected) localize(status, '编辑器加载失败。可返回只读预览。')
+      if (!ready && pane.isConnected) {
+        localize(status, note ? '编辑器加载失败，请关闭便签后重新打开。' : '编辑器加载失败。可返回只读预览。')
+      }
     }, 8000)
+  }
+  if (note) {
+    toggle.hidden = true
+    root.querySelector('.note-readonly').hidden = true
+    setDraftOpen(true)
+  } else {
+    toggle.onclick = () => setDraftOpen(!root.classList.contains('note-draft-open'))
   }
   return {
     flush,
@@ -3276,7 +3490,7 @@ function setupDraftEditor(view, text, title, note, refreshReadView) {
     },
     applySyncedText(value) {
       draftText = value
-      view.querySelector('header strong').textContent = '▤ ' + note.title
+      view.querySelector('[data-note-title]').textContent = '▤ ' + note.title
       refreshReadView(value)
       if (frame) {
         ready = false
@@ -3320,6 +3534,13 @@ function setupDraftEditor(view, text, title, note, refreshReadView) {
             if (editorCaptureSurface) markFixtureReady(editorCaptureSurface)
         }
         localize(status, persistent ? '便签已保存。' : '试用编辑，修改仅保留在此预览中。')
+      } else if (type === 'workspace-navigation' && windowsDesktop && note?.id === selectedNote &&
+                 !previewProject && document.activeElement === frame && !document.querySelector('dialog[open]')) {
+        if (event.data.value?.key === 'k') focusWorkspaceSearch()
+        if (event.data.value?.key === 'tab') cycleWorkspaceTab(event.data.value.backwards)
+      } else if (type === 'close-tab' && note?.id === selectedNote && !previewProject &&
+                 document.activeElement === frame && !document.querySelector('dialog[open]')) {
+        closeNote(note.id)
       } else if (type === 'edit' && persistent) {
         scheduleSave(event.data.value)
       } else if (type === 'save' && persistent) {
@@ -3369,7 +3590,7 @@ let s3Queued = false
 
 function s3Caption(state) {
   const button = byId('workspace-sync')
-  button.lastChild.textContent = ' ' + state
+  localize(button.lastElementChild, state)
 }
 function queueS3Automatic(delay) {
   if (!s3AutomaticEnabled || !workspaceArchiveOpen) return
@@ -3431,20 +3652,24 @@ addEventListener('online', () => {
   if (s3AutomaticEnabled && (s3Queued || s3AutomaticRetry)) queueS3Automatic(1000)
 })
 async function confirmS3Exit() {
-  const state = await invoke('workspace_s3_auto_state')
-  if (!state.enabled && !state.onedrive) return true
   const progress = byId('s3-exit-progress')
-  progress.oncancel = event => event.preventDefault()
-  progress.showModal()
   try {
+    const state = await invoke('workspace_s3_auto_state')
+    if (!state.enabled && !state.onedrive) return true
+    progress.oncancel = event => event.preventDefault()
+    progress.showModal()
     if (!navigator.onLine) throw new Error('当前离线，无法同步。')
     const result = await invoke(state.onedrive ? 'workspace_onedrive_automatic' : 'workspace_s3_automatic', { waitForActive: true })
     if (result.error) throw new Error(result.error)
     return true
   } catch (error) {
-    progress.close()
+    if (progress.open) progress.close()
+    const reason = error instanceof Error ? error.message : String(error)
+    if (/Mac/.test(navigator.platform)) {
+      return await invoke('confirm_native_sync_exit', { reason, english: workspaceLocale.locale() === 'en' })
+    }
     const dialog = byId('s3-exit-error')
-    byId('s3-exit-reason').textContent = error instanceof Error ? error.message : String(error)
+    byId('s3-exit-reason').textContent = reason
     return await new Promise(resolve => {
       dialog.returnValue = 'cancel'
       dialog.addEventListener('close', () => resolve(dialog.returnValue === 'exit'), { once: true })
@@ -3454,9 +3679,12 @@ async function confirmS3Exit() {
   } finally { if (progress.open) progress.close() }
 }
 let exitingAfterNotes = false
-let workspaceWindowHidden = false
+let quitAfterHiding = false
 let workspaceWindowGeneration = 0
-window.resumeWorkspaceWindow = () => { workspaceWindowHidden = false }
+window.resumeWorkspaceWindow = () => {
+  workspaceWindowHidden = false
+  scheduleWorkspaceCodes()
+}
 function disconnectWorkspaceView() {
   for (const run of uploadRuns.values()) cancelUpload(run)
   uploadResults.clear()
@@ -3490,36 +3718,58 @@ function disconnectWorkspaceView() {
   }
 }
 window.flushNotesBeforeExit = async (hideWindow = false) => {
-  if (exitingAfterNotes) return
+  if (exitingAfterNotes) {
+    if (!hideWindow) quitAfterHiding = true
+    return
+  }
   exitingAfterNotes = true
+  let proceed = false
+  let editorWasInert
   clearTimeout(s3AutomaticTimer)
   try {
     if (s3AutomaticOperation) await s3AutomaticOperation.catch(() => {})
+    if (workspaceArchiveOpen) await invoke('wait_for_workspace_sync', { quitting: !hideWindow })
 
-    const editors = [...openNotes.values()].map(note => note.view && draftEditors.get(note.view))
-    const saved = await Promise.all(editors.map(editor => editor?.flush() ?? true))
-    if (!saved.every(Boolean)) {
+    const flushOpenNotes = async () => {
+      const editors = [...openNotes.values()].map(note => note.view && draftEditors.get(note.view))
+      return (await Promise.all(editors.map(editor => editor?.flush() ?? true))).every(Boolean)
+    }
+    if (!await flushOpenNotes()) {
       failure('无法保存所有便签，应用仍保持打开。')
       return
     }
     if (hideWindow) {
       workspaceWindowHidden = true
+      maskWorkspaceCodes()
       try {
         await invoke('hide_main_after_notes')
         workspaceWindowGeneration++
       } catch (error) {
         workspaceWindowHidden = false
+        scheduleWorkspaceCodes()
         throw error
       }
       disconnectWorkspaceView()
-    } else if (!workspaceArchiveOpen || await confirmS3Exit()) {
-      await invoke('quit_startup')
+    } else {
+      if (workspaceArchiveOpen && !await confirmS3Exit()) return
+      editorWasInert = document.body.inert
+      document.body.inert = true
+      proceed = await flushOpenNotes()
+      if (!proceed) failure('无法保存所有便签，应用仍保持打开。')
     }
   } catch (error) {
     failure(error)
   } finally {
+    if (!hideWindow) {
+      try { await invoke('finish_workspace_exit', { proceed }) }
+      catch (error) { failure(error); proceed = false }
+    }
+    if (!proceed && editorWasInert !== undefined) document.body.inert = editorWasInert
+    const resumeQuit = hideWindow && quitAfterHiding
+    quitAfterHiding = false
     exitingAfterNotes = false
-    if (s3Queued) queueS3Automatic(5000)
+    if (resumeQuit) void window.flushNotesBeforeExit()
+    else if (!proceed && s3Queued) queueS3Automatic(5000)
   }
 }
 function forEachDraftEditor(action) {
@@ -3579,15 +3829,19 @@ function setupNoteView(view, note) {
   const source = view.querySelector('pre.note-paper')
   const outline = view.querySelector('.note-outline')
   localize(view.querySelector('.segments button:first-child'), '阅读预览')
-  view.querySelector('.note-readonly').hidden = false
+  view.querySelector('.note-readonly').hidden = Boolean(note)
   const metadata = view.querySelector('[data-note-metadata]')
   metadata.hidden = !note
   if (note) {
+    const edit = () => openProjectForm('note', displayedGroup(note), note.title, note)
     metadata.onclick = () => {
       metadata.closest('details').open = false
-      openProjectForm('note', displayedGroup(note), note.title, note)
+      edit()
     }
-    view.querySelector('header strong').textContent = '▤ ' + note.title
+    const title = button('▤ ' + note.title, edit)
+    title.dataset.noteTitle = ''
+    localize(title, '重命名', 'title')
+    view.querySelector('[data-note-title]').replaceWith(title)
   }
   function refreshReadView(savedText) {
     if (savedText !== undefined) {
@@ -3682,6 +3936,14 @@ function setupNoteView(view, note) {
     if (event.key === 'Enter') findMatches(event.shiftKey ? -1 : 1)
   }
   const draft = setupDraftEditor(view, source.textContent, note?.title, note, refreshReadView)
+  const save = view.querySelector('[data-note-save]')
+  save.disabled = !note?.persistent
+  save.onclick = async event => {
+    event.currentTarget.closest('details').open = false
+    const status = view.querySelector('.note-draft-status')
+    status.hidden = false
+    if (await draft.flush()) localize(status, '便签已保存。')
+  }
   view.querySelector('[data-note-export]').onclick = event => {
     event.currentTarget.closest('details').open = false
     draft.exportMarkdown(event.currentTarget.closest('details').querySelector('summary'))
@@ -3706,6 +3968,8 @@ function setupLiveDatabase(preview, project) {
   const { view, objects } = preview
   const id = project.databaseHandle
   const sqlPanel = view.querySelector('.database-sql')
+  const sqlDivider = view.querySelector('.sql-divider')
+  setupSqlDivider(sqlPanel, sqlDivider)
   const textarea = sqlPanel.querySelector('textarea')
   const notice = view.querySelector('.database-notice')
   const status = notice.querySelector('[role=status]')
@@ -3727,6 +3991,7 @@ function setupLiveDatabase(preview, project) {
   const exports = [...view.querySelectorAll('[data-db-export]')]
   function setMode(index) {
     sqlPanel.hidden = index !== 3
+    sqlDivider.hidden = sqlPanel.hidden
     tools.hidden = index !== 0
     modes.forEach((control, position) => control.setAttribute('aria-current', String(position === index)))
   }
@@ -3770,6 +4035,18 @@ function setupLiveDatabase(preview, project) {
     if (!active()) return
     status.textContent = message
     notice.hidden = !message
+  }
+  function clearQueryResult() {
+    columns = []
+    rows = []
+    showingPreview = limited = mixed = hasNext = false
+    previous.parentElement.hidden = true
+    table.tHead.replaceChildren()
+    table.tBodies[0].replaceChildren()
+    table.onkeydown = null
+    table.hidden = empty.hidden = true
+    view.querySelector('[data-row-count]').textContent = ''
+    exports.forEach(button => { button.disabled = true })
   }
   function renderResult(reply, object = null) {
     limited = Boolean(reply.limited)
@@ -3951,14 +4228,14 @@ function setupLiveDatabase(preview, project) {
         show('')
         return
       }
+      clearQueryResult()
       const reply = await databaseAction('query', { id, sql })
       if (active()) {
-        showingPreview = false
-        previous.parentElement.hidden = true
         renderResult(reply)
         show('')
       }
     } catch (error) {
+      if (active()) clearQueryResult()
       show(String(error))
     } finally {
       setBusy(false)
@@ -4058,6 +4335,7 @@ function setupLiveDatabase(preview, project) {
   }
   buttons[1].onclick = () => query(textarea.value, 'all')
   const exportCsv = async () => {
+    if (!active() || busy || !columns.length) return
     const quote = cell => cell == null ? '' : '"' + String(cell).replaceAll('"', '""') + '"'
     const csv = [columns, ...rows].map(row => row.map(quote).join(',')).join(String.fromCharCode(13, 10))
     try { await invoke('database_export_csv', { csv, engine: preview.kind, preview: showingPreview, limited, mixed }) }
@@ -4073,7 +4351,7 @@ function setupLiveDatabase(preview, project) {
   next.onclick = () => turnPage(offset + 20)
   stop.onclick = () => { if (active()) databaseAction('cancel', { id }).catch(error => show(String(error))) }
   view.addEventListener('keydown', event => {
-    if (event.isComposing || !event.metaKey || event.key !== '.' || stop.disabled) return
+    if (event.isComposing || !commandModifier(event) || event.key !== '.' || stop.disabled) return
     event.preventDefault()
     stop.click()
   })
@@ -4123,6 +4401,7 @@ function openProjectPreview(kind, title, project) {
     if (title) view.querySelector('h1').textContent = title
     view.querySelector('[data-auth-panel-account]').textContent = project?.account ?? 'example@example.test'
     if (project?.persistent) {
+      preview.savedAuthenticator = true
       const stop = window.PocketSSHAuthenticatorPreview.mountSavedPanel(view, project.id, invoke)
       preview.unmountLocale = () => { stop(); unmountLocale() }
     } else if (project?.comparisonFixture) {
@@ -4199,12 +4478,13 @@ function closeProjectWorkspace(preview) {
     const fallback = [...previewTabs].at(-1)
     if (fallback) {
       activateProjectPreview(fallback)
+      focusAfterTabClose()
       return
     }
     previewProject = null
     renderTabs()
     renderFrame()
-    focusTerminal()
+    focusAfterTabClose()
     return
   }
   renderTabs()
@@ -4378,13 +4658,25 @@ trustDialog.oncancel = event => {
   resolveTrust(false)
 }
 
+function sessionSymbol(frame) {
+  if (frame?.status === '已连接') return 'connected'
+  if (!frame?.ended || frame.status === '已断开') return 'disconnected'
+  return 'warning'
+}
+
 async function refreshSession(session) {
   if (session.frame?.ended || session.refreshing) return
   session.refreshing = true
   try {
     const frame = await terminal('frame', session.id, { revision: session.frame?.revision ?? 0 })
     if (!sessions.has(session.id) || session.frame?.ended || workspaceWindowHidden || frame.unchanged) return
+    const previousSymbol = sessionSymbol(session.frame)
     session.frame = frame
+    const symbol = sessionSymbol(frame)
+    if (symbol !== previousSymbol) {
+      const tab = byId('tabs').querySelector('[data-session-tab="' + session.id + '"]')
+      if (tab) tab.dataset.sessionSymbol = symbol
+    }
     if (session.id === selected && !previewProject) renderFrame()
   } catch (error) {
     if (!workspaceWindowHidden && !session.frame?.ended && sessions.has(session.id)) failure(error)
@@ -4459,11 +4751,16 @@ input.oninput = event => {
       (committed?.text === text && performance.now() - committed.at < 100)) return
   send(text)
 }
-document.addEventListener('copy', event => {
+function terminalSelectionText() {
   const selection = getSelection()
-  if (!selection || selection.isCollapsed || !event.clipboardData ||
-      !output.contains(selection.anchorNode) || !output.contains(selection.focusNode)) return
-  event.clipboardData.setData('text/plain', selection.toString().replace(/ +$/gm, ''))
+  if (!selection || selection.isCollapsed ||
+      !output.contains(selection.anchorNode) || !output.contains(selection.focusNode)) return ''
+  return selection.toString().replace(/ +$/gm, '')
+}
+document.addEventListener('copy', event => {
+  const text = terminalSelectionText()
+  if (!text || !event.clipboardData) return
+  event.clipboardData.setData('text/plain', text)
   event.preventDefault()
 })
 const special = {
@@ -4491,23 +4788,38 @@ byId('screen').addEventListener('wheel', event => {
   if (lines) terminal('scroll', session.id, { lines }).catch(failure)
 }, { passive: false })
 input.onkeydown = event => {
-  if (event.isComposing || composing || event.keyCode === 229 || event.metaKey) return
+  if (event.isComposing || composing || event.keyCode === 229 || event.metaKey || event.getModifierState('AltGraph')) return
   committedComposition = null
-  if (event.ctrlKey && event.key === 'Tab') return
+  if ((event.ctrlKey && event.key === 'Tab') || terminalWorkspaceShortcut(event)) return
+  if (windowsDesktop && commandModifier(event) && event.shiftKey && /^[cv]$/i.test(event.key)) {
+    event.preventDefault()
+    if (event.key.toLowerCase() === 'c') {
+      const text = terminalSelectionText()
+      if (text) navigator.clipboard.writeText(text).catch(failure)
+    } else {
+      const id = selected
+      navigator.clipboard.readText().then(text => {
+        if (selected === id && document.activeElement === input && !document.querySelector('dialog[open]')) pasteTerminalText(text)
+      }).catch(failure)
+    }
+    return
+  }
   if (event.ctrlKey && event.key.length === 1 && /[@-_a-z]/i.test(event.key)) {
     event.preventDefault()
     send(String.fromCharCode(event.key.toUpperCase().charCodeAt(0) & 31))
   } else if (special[event.key] || controls[event.key]) {
     event.preventDefault()
     send(special[event.key] ?? controls[event.key], Boolean(special[event.key]))
-  } else if (event.altKey && event.key.length === 1 && !event.getModifierState('AltGraph')) {
+  } else if (event.altKey && event.key.length === 1) {
     event.preventDefault()
     send('\x1b' + event.key)
   }
 }
 input.onpaste = event => {
   event.preventDefault()
-  const text = event.clipboardData?.getData('text/plain')
+  pasteTerminalText(event.clipboardData?.getData('text/plain'))
+}
+function pasteTerminalText(text) {
   if (!text) return
   if (uiPreferences.confirmPaste && /[\r\n]/.test(text)) {
     pasteTarget = { text, id: selected }
@@ -4530,57 +4842,71 @@ pasteDialog.onclose = () => {
   focusTerminal()
 }
 
+function focusWorkspaceSearch() {
+  if (document.documentElement.classList.contains('sidebar-hidden')) toggleSidebar()
+  hostSearch.focus()
+  hostSearch.select()
+}
+function cycleWorkspaceTab(backwards) {
+  const tabs = [...byId('tabs').children]
+  if (tabs.length < 2) return
+  const current = tabs.findIndex(tab => tab.firstElementChild.getAttribute('aria-current') === 'true')
+  const step = backwards ? -1 : 1
+  const next = current === -1 ? (backwards ? tabs.length - 1 : 0) : (current + step + tabs.length) % tabs.length
+  tabs[next].firstElementChild.click()
+}
+
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return
+  const fromWindowsTerminal = windowsDesktop && event.target === input
+  const command = fromWindowsTerminal ? terminalWorkspaceShortcut(event) : commandModifier(event)
   if (nativeSettings) {
-    if (event.key === 'Escape' || (event.metaKey && event.key.toLowerCase() === 'w')) {
+    if (event.key === 'Escape' || (command && event.key.toLowerCase() === 'w')) {
       event.preventDefault()
       invoke('close_settings').catch(failure)
     }
     return
   }
   if (event.defaultPrevented || composing || event.isComposing || document.querySelector('dialog[open]')) return
-  if (event.metaKey && event.key.toLowerCase() === 'b' && event.shiftKey === (selectedNote !== null)) {
+  if (command && event.key.toLowerCase() === 'b' && (fromWindowsTerminal || event.shiftKey === (selectedNote !== null))) {
     event.preventDefault()
     toggleSidebar()
     return
   }
-  if (event.metaKey && event.key.toLowerCase() === 'n') {
+  if (command && event.key.toLowerCase() === 'n') {
     event.preventDefault()
     byId('new-session').click()
     return
   }
   const shortcut = event.key.toLowerCase()
-  if (event.metaKey && shortcut === 'r') {
+  if (command && shortcut === 'r') {
     event.preventDefault()
     openSettings('sync')
     return
   }
-  if (event.metaKey && (shortcut === 'k' || shortcut === 'i' || (shortcut === 'f' && (selectedNote !== null || !sessions.has(selected) || previewProject)))) {
-    if (document.documentElement.classList.contains('sidebar-hidden')) toggleSidebar()
+  if (command && (shortcut === 'k' || shortcut === 'i' || (shortcut === 'f' && (selectedNote !== null || !sessions.has(selected) || previewProject)))) {
     event.preventDefault()
-    hostSearch.focus()
-    hostSearch.select()
+    focusWorkspaceSearch()
     return
   }
-  if (event.metaKey && event.key.toLowerCase() === 'f' && selectedNote === null && !previewProject && sessions.has(selected)) {
+  if (command && event.key.toLowerCase() === 'f' && selectedNote === null && !previewProject && sessions.has(selected)) {
     event.preventDefault()
     openHistory(sessions.get(selected))
     return
   }
-  if (event.metaKey && event.key.toLowerCase() === 't' && selectedNote === null && !previewProject && sessions.has(selected)) {
+  if (command && event.key.toLowerCase() === 't' && selectedNote === null && !previewProject && sessions.has(selected)) {
     event.preventDefault()
     openHost(sessions.get(selected).endpoint)
     return
   }
-  if (event.metaKey && /^[1-9]$/.test(event.key)) {
+  if (command && /^[1-9]$/.test(event.key)) {
     const tab = byId('tabs').children[Number(event.key) - 1]
     if (!tab) return
     event.preventDefault()
     tab.firstElementChild.click()
     return
   }
-  if (event.metaKey && event.key.toLowerCase() === 'w') {
+  if (command && event.key.toLowerCase() === 'w') {
     if (previewProject) {
       event.preventDefault()
       byId('close-project-workspace').click()
@@ -4588,8 +4914,7 @@ document.addEventListener('keydown', event => {
     }
     if (selectedNote !== null) {
       event.preventDefault()
-      closeNote(selectedNote)
-      focusTerminal()
+      if (!event.repeat) closeNote(selectedNote)
       return
     }
     if (sessions.has(selected)) {
@@ -4599,13 +4924,9 @@ document.addEventListener('keydown', event => {
     }
   }
   if (event.ctrlKey && event.key === 'Tab') {
-    const tabs = [...byId('tabs').children]
-    if (tabs.length < 2) return
+    if (byId('tabs').childElementCount < 2) return
     event.preventDefault()
-    const current = tabs.findIndex(tab => tab.firstElementChild.getAttribute('aria-current') === 'true')
-    const step = event.shiftKey ? -1 : 1
-    const next = current === -1 ? (event.shiftKey ? tabs.length - 1 : 0) : (current + step + tabs.length) % tabs.length
-    tabs[next].firstElementChild.click()
+    cycleWorkspaceTab(event.shiftKey)
   }
 })
 

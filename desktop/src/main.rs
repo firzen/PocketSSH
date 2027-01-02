@@ -8,6 +8,10 @@ mod settings_window;
 mod upload;
 mod vault;
 #[cfg(target_os = "macos")]
+mod macos_symbols;
+#[cfg(target_os = "macos")]
+mod macos_termination;
+#[cfg(target_os = "macos")]
 mod window_state;
 mod zmodem;
 
@@ -214,6 +218,48 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     Ok(menu)
 }
 
+#[tauri::command]
+fn finish_workspace_exit(window: tauri::WebviewWindow, proceed: bool) -> Result<(), String> {
+    use tauri::Manager;
+
+    if window.label() != "main" {
+        return Err("只能从主窗口退出".into());
+    }
+    if !proceed {
+        vault::onedrive::cancel_workspace_exit();
+    }
+    #[cfg(target_os = "macos")]
+    if macos_termination::complete(proceed) {
+        return Ok(());
+    }
+    if proceed {
+        window.app_handle().exit(0);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn confirm_native_sync_exit(
+    window: tauri::WebviewWindow,
+    reason: String,
+    english: bool,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("只能从主窗口退出".into());
+    }
+    #[cfg(target_os = "macos")]
+    return tauri::async_runtime::spawn_blocking(move || {
+        macos_termination::confirm_sync_exit(reason, english)
+    })
+    .await
+    .map_err(|_| "退出确认中断".to_owned())?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (reason, english);
+        Err("当前平台无法显示 macOS 退出确认".into())
+    }
+}
+
 fn main() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "macos")]
@@ -265,10 +311,14 @@ fn main() {
         })
         .setup(|app| {
             use tauri::Manager;
-            app.manage(settings_window::PreferenceStore::load(app.handle()));
+            let preferences = settings_window::PreferenceStore::load(app.handle());
+            #[cfg(target_os = "macos")]
+            preferences.restore_native_theme(app.handle())?;
+            app.manage(preferences);
             #[cfg(target_os = "macos")]
             if let Some(main) = app.get_webview_window("main") {
                 window_state::install(&main);
+                macos_termination::install(&main)?;
             }
             #[cfg(all(debug_assertions, target_os = "macos"))]
             if std::env::var_os("POCKETSSH_NOTE_FIXTURES").is_some()
@@ -332,8 +382,10 @@ fn main() {
             vault::database_profiles::database_profiles,
             vault::sync::workspace_s3,
             vault::sync::workspace_s3_automatic,
+            vault::sync::wait_for_workspace_sync,
             vault::sync::workspace_s3_auto_state,
             vault::sync::workspace_s3_saved_key,
+            vault::sync::workspace_s3_copy_key,
             vault::onedrive::workspace_onedrive_status,
             vault::onedrive::workspace_onedrive_login,
             vault::onedrive::workspace_onedrive_cancel,
@@ -351,6 +403,7 @@ fn main() {
             vault::vault_auto_unlock,
             vault::vault_unlock,
             vault::authenticator::read_authenticator,
+            vault::authenticator::read_authenticator_sidebar_codes,
             vault::authenticator::save_authenticator,
             vault::authenticator::import_authenticator_image,
             vault::authenticator::scan_authenticator_screen,
@@ -374,11 +427,15 @@ fn main() {
             about::open_about_release,
             settings_window::apply_display_option,
             settings_window::apply_ui_preferences,
+            #[cfg(target_os = "macos")]
+            macos_symbols::workspace_macos_symbols,
             settings_window::close_settings,
             settings_window::startup_surface,
             settings_window::interface_preview_ready,
             hide_main_after_notes,
-            settings_window::quit_startup
+            settings_window::quit_startup,
+            finish_workspace_exit,
+            confirm_native_sync_exit
         ])
         .build(tauri::generate_context!())
         .expect("PocketSSH desktop initialization failed");

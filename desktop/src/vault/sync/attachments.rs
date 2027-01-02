@@ -71,19 +71,6 @@ impl Attachments {
         })
     }
 
-    pub(super) fn upload_new(&mut self, transport: &Value, rebuild: bool) -> Result<(), String> {
-        let ids: Vec<_> = self
-            .keys
-            .keys()
-            .filter(|id| rebuild || !self.known.contains(*id))
-            .cloned()
-            .collect();
-        for id in ids {
-            self.upload(transport, &id)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn upload_required(
         &mut self,
         transport: &Value,

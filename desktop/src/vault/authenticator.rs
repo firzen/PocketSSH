@@ -1,6 +1,3 @@
-#[cfg(target_os = "macos")]
-mod pasteboard;
-
 use super::{modified_time, new_id, GroupedRecords, Workspace, AUTHENTICATOR_ACCOUNT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -89,6 +86,33 @@ pub(crate) enum Action {
 }
 
 #[tauri::command]
+pub(crate) fn read_authenticator_sidebar_codes(
+    window: tauri::WebviewWindow,
+    workspace: State<'_, Mutex<Workspace>>,
+    ids: std::collections::HashSet<uuid::Uuid>,
+) -> Result<Value, String> {
+    if window.label() != "main" || !window.is_focused().unwrap_or(false) {
+        return Err("验证器窗口未激活".into());
+    }
+    let workspace = workspace.lock().map_err(|_| "工作区状态不可用")?;
+    let mut codes = serde_json::Map::new();
+    for item in &records(&workspace)?.0 {
+        let Some(id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+            .filter(|id| ids.contains(id))
+        else {
+            continue;
+        };
+        if let Ok(code) = crate::call(json!({"op":"authenticator_code","item":item})) {
+            codes.insert(id.to_string().to_uppercase(), code);
+        }
+    }
+    Ok(Value::Object(codes))
+}
+
+#[tauri::command]
 pub(crate) fn read_authenticator(
     window: tauri::WebviewWindow,
     workspace: State<'_, Mutex<Workspace>>,
@@ -117,7 +141,7 @@ pub(crate) fn read_authenticator(
                     return Err("无法复制验证码".into());
                 };
                 let code = Zeroizing::new(code);
-                pasteboard::copy(window.app_handle(), &code)?;
+                super::pasteboard::copy(window.app_handle(), &code, false)?;
                 Ok(json!({}))
             }
             #[cfg(not(target_os = "macos"))]

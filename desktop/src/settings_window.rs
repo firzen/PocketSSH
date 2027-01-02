@@ -84,6 +84,13 @@ impl PreferenceStore {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn restore_native_theme(&self, app: &AppHandle) -> Result<(), String> {
+        let current = self.current.lock().map_err(|_| "无法访问界面偏好")?;
+        apply_native_theme(app, current.appearance.light);
+        Ok(())
+    }
+
     fn update(
         &self,
         app: &AppHandle,
@@ -92,12 +99,29 @@ impl PreferenceStore {
         script: String,
     ) -> Result<(), String> {
         let mut current = self.current.lock().map_err(|_| "无法访问界面偏好")?;
+        let previous_light = current.appearance.light;
         let previous_language = current.preferences.language.clone();
         change(&mut current);
         let saved = self
             .path
             .as_deref()
             .is_some_and(|path| write_preferences(path, &current).is_ok());
+        if previous_light != current.appearance.light {
+            #[cfg(target_os = "macos")]
+            apply_native_theme(app, current.appearance.light);
+            if let Some(about) = app.get_webview_window("about") {
+                let theme = if current.appearance.light {
+                    "light"
+                } else {
+                    "dark"
+                };
+                about
+                    .eval(format!(
+                        "document.documentElement.dataset.theme = '{theme}'"
+                    ))
+                    .map_err(|_| "无法更新关于窗口的外观")?;
+            }
+        }
         let target = if source.label() == "settings" {
             "main"
         } else {
@@ -122,6 +146,16 @@ impl PreferenceStore {
         }
         Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_native_theme(app: &AppHandle, light: bool) {
+    let theme = if light {
+        tauri::Theme::Light
+    } else {
+        tauri::Theme::Dark
+    };
+    app.set_theme(Some(theme));
 }
 
 fn read_preferences(path: &Path) -> SavedPreferences {
@@ -243,6 +277,7 @@ pub(crate) fn open_settings(app: &AppHandle, mut state: SettingsState) -> Result
         .title("设置")
         .inner_size(682.0, 620.0)
         .resizable(false)
+        .browser_accelerator_keys(false)
         .initialization_script(format!(
             "window.__pocketsshSettings = {initial}; window.PocketSSHAboutPreview = {};",
             crate::about::is_preview()
@@ -323,6 +358,7 @@ pub(crate) fn open_about(app: &AppHandle, light: bool) -> Result<(), String> {
         })
         .inner_size(480.0, 470.0)
         .resizable(false)
+        .browser_accelerator_keys(false)
         .initialization_script(format!("window.PocketSSHAbout = {initial};"))
         .build()
         .map_err(|_| "无法创建关于窗口")?;

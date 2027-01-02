@@ -3,6 +3,8 @@ pub(crate) mod database_profiles;
 pub(crate) mod onedrive;
 pub(crate) mod sync;
 #[cfg(target_os = "macos")]
+mod pasteboard;
+#[cfg(target_os = "macos")]
 mod legacy;
 #[cfg(target_os = "macos")]
 mod keychain;

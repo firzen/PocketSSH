@@ -977,6 +977,15 @@ mod tests {
         assert!(store.index_tag().unwrap().is_none());
         r["stagedAttachmentKeys"] = r["notes"][0]["attachmentKeys"].clone();
         let mut a = run(&store, &r);
+        let before = store.files.borrow().clone();
+        let other_id = hash(&rand::random::<[u8; 32]>());
+        let mut mismatched = a.clone();
+        mismatched["password"] = json!(uuid("incorrect workspace password"));
+        mismatched["notes"][0]["attachmentKeys"] =
+            json!({other_id.clone():B64.encode(rand::random::<[u8;32]>())});
+        mismatched["notes"][0]["text"] = json!(format!("attachment://{other_id}"));
+        assert!(dispatch(&store, &mismatched).is_err());
+        assert_eq!(*store.files.borrow(), before);
         let delete =
             json!({"workspaceVersion":4,"attachment":id,"remove":true,"password":r["password"]});
         assert_eq!(transfer(&store, &delete).unwrap()["retained"], true);

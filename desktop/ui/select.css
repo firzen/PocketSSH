@@ -1,0 +1,16 @@
+select:not([multiple], [size]:not([size="1"])) {
+  appearance: none;
+  min-width: 0; min-height: 26px;
+  padding: 3px 27px 3px 8px;
+  border: 1px solid var(--select-border, var(--stroke)); border-radius: 5px;
+  background-color: var(--select-background, var(--sidebar));
+  background-image:
+    linear-gradient(45deg, transparent 48%, var(--secondary) 50%, var(--secondary) 70%, transparent 72%),
+    linear-gradient(-45deg, transparent 48%, var(--secondary) 50%, var(--secondary) 70%, transparent 72%);
+  background-position: right 13px center, right 9px center;
+  background-size: 4px 5px;
+  background-repeat: no-repeat;
+  font-weight: 400;
+}
+select:not([multiple], [size]:not([size="1"])):enabled:hover { background-color: var(--panel); }
+select:not([multiple], [size]:not([size="1"])):disabled { opacity: .55; }

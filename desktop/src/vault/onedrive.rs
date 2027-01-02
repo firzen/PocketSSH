@@ -11,23 +11,39 @@ const AUTH: &str = "onedrive-auth.v1";
 const AUTO: &str = "onedrive-auto.v1";
 const PROVIDER: &str = "sync-provider.v1";
 const REDIRECT: &str = "http://localhost:51239/";
-static BUSY: AtomicBool = AtomicBool::new(false);
-static CANCEL: Mutex<Option<std::sync::Arc<AtomicBool>>> = Mutex::new(None);
+const OPERATION_BUSY: &str = "OneDrive 操作正在进行";
+static OPERATION: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+static MANUAL_SYNC: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+static EXIT_PENDING: AtomicBool = AtomicBool::new(false);
 
-struct Operation;
-
-impl Operation {
-    fn begin() -> Result<Self, String> {
-        BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| Self)
-            .map_err(|_| "OneDrive 操作正在进行".into())
+pub(super) async fn wait_for_manual_sync(quitting: bool) {
+    if quitting {
+        // Close admission before draining the operation already holding the lock.
+        EXIT_PENDING.store(true, Ordering::SeqCst);
     }
+    let _sync = MANUAL_SYNC.lock().await;
 }
 
-impl Drop for Operation {
-    fn drop(&mut self) {
-        BUSY.store(false, Ordering::Release);
+pub(crate) fn cancel_workspace_exit() {
+    EXIT_PENDING.store(false, Ordering::SeqCst);
+}
+
+fn permit_manual_sync() -> Result<(), &'static str> {
+    if EXIT_PENDING.load(Ordering::SeqCst) {
+        return Err("应用正在退出，请取消退出后重试");
     }
+    Ok(())
+}
+static CANCEL: Mutex<Option<std::sync::Arc<AtomicBool>>> = Mutex::new(None);
+
+// Taking the cancellation handle ends the cancellable phase. A cancellation
+// that wins before this point prevents any write of the new credentials.
+fn begin_login_commit(cancel: &mut Option<std::sync::Arc<AtomicBool>>) -> Result<(), String> {
+    let flag = cancel.take().ok_or("OneDrive 登录已取消")?;
+    if flag.load(Ordering::Acquire) {
+        return Err("OneDrive 登录已取消".into());
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize, Zeroize)]
@@ -193,7 +209,7 @@ pub(crate) async fn workspace_onedrive_login(
     window: WebviewWindow,
 ) -> Result<(), String> {
     permit(&window)?;
-    let operation = Operation::begin()?;
+    let operation = OPERATION.try_lock().map_err(|_| OPERATION_BUSY)?;
     let cancelled = std::sync::Arc::new(AtomicBool::new(false));
     *CANCEL.lock().map_err(|_| "登录状态不可用")? = Some(cancelled.clone());
     tauri::async_runtime::spawn_blocking(move || {
@@ -230,12 +246,16 @@ pub(crate) async fn workspace_onedrive_login(
         drop(listener);
         let credentials = complete_login(&flow, &callback, call)?;
         let mut workspace = state.lock().map_err(|_| "工作区暂不可用")?;
-        if is_cancelled() {
-            return Err("OneDrive 登录已取消".into());
-        }
         let store = workspace.store.as_mut().ok_or("请先解锁工作区")?;
         if store.image != image {
             return Err("本机资料在登录期间发生变化，请重试".into());
+        }
+        if app.get_webview_window("settings").is_none() {
+            return Err("OneDrive 登录已取消".into());
+        }
+        {
+            let mut cancel = CANCEL.lock().map_err(|_| "登录状态不可用")?;
+            begin_login_commit(&mut cancel)?;
         }
         store.replace_account(AUTH, &credentials)?;
         drop(workspace);
@@ -249,9 +269,9 @@ pub(crate) async fn workspace_onedrive_login(
 #[tauri::command]
 pub(crate) fn workspace_onedrive_cancel(window: WebviewWindow) -> Result<(), String> {
     permit(&window)?;
-    if let Some(cancelled) = CANCEL.lock().map_err(|_| "登录状态不可用")?.as_ref() {
-        cancelled.store(true, Ordering::Release);
-    }
+    let cancel = CANCEL.lock().map_err(|_| "登录状态不可用")?;
+    let cancelled = cancel.as_ref().ok_or("OneDrive 登录已结束或正在保存授权")?;
+    cancelled.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -262,7 +282,7 @@ pub(crate) fn workspace_onedrive_disconnect(
     state: State<'_, Mutex<Workspace>>,
 ) -> Result<(), String> {
     permit(&window)?;
-    let _operation = Operation::begin()?;
+    let _operation = OPERATION.try_lock().map_err(|_| OPERATION_BUSY)?;
     let mut workspace = state.lock().map_err(|_| "工作区暂不可用")?;
     let store = workspace.store.as_mut().ok_or("请先解锁工作区")?;
     let mut updates = vec![(AUTH, STANDARD.encode("{}")), (AUTO, STANDARD.encode("{}"))];
@@ -327,7 +347,15 @@ pub(crate) async fn workspace_onedrive_sync(
     if !matches!(action.as_str(), "test" | "sync" | "rebuild") {
         return Err("OneDrive 操作无效".into());
     }
-    let _operation = Operation::begin()?;
+    let _sync = if action == "test" {
+        None
+    } else {
+        let sync = MANUAL_SYNC.try_lock().map_err(|_| OPERATION_BUSY)?;
+        // Check admission with the lock held so quit can drain an admitted sync.
+        permit_manual_sync()?;
+        Some(sync)
+    };
+    let _operation = OPERATION.try_lock().map_err(|_| OPERATION_BUSY)?;
     let access_app = app.clone();
     let access = tauri::async_runtime::spawn_blocking(move || current_access(&access_app))
         .await
@@ -373,12 +401,7 @@ fn plan(access: &Authorization, rebuild: bool) -> Result<super::sync::ProviderSy
     })
 }
 
-fn auto_enabled(app: &AppHandle) -> Result<bool, String> {
-    let state = app.state::<Mutex<Workspace>>();
-    let workspace = state.lock().map_err(|_| "工作区暂不可用")?;
-    let Some(store) = workspace.store.as_ref() else {
-        return Ok(false);
-    };
+pub(super) fn automatic_configured(store: &UnlockedArchive) -> Result<bool, String> {
     if store.archive.entries.get(PROVIDER) != Some(&STANDARD.encode("onedrive")) {
         return Ok(false);
     }
@@ -389,6 +412,15 @@ fn auto_enabled(app: &AppHandle) -> Result<bool, String> {
     Ok(auto.as_ref().and_then(|value| value["target"].as_str()) == Some(&auth.target))
 }
 
+fn auto_enabled(app: &AppHandle) -> Result<bool, String> {
+    let state = app.state::<Mutex<Workspace>>();
+    let workspace = state.lock().map_err(|_| "工作区暂不可用")?;
+    let Some(store) = workspace.store.as_ref() else {
+        return Ok(false);
+    };
+    automatic_configured(store)
+}
+
 #[tauri::command]
 pub(crate) async fn workspace_onedrive_automatic(
     app: AppHandle,
@@ -397,9 +429,17 @@ pub(crate) async fn workspace_onedrive_automatic(
     if !auto_enabled(&app)? {
         return Ok(json!({"skipped":true}));
     }
-    let Ok(_operation) = Operation::begin() else {
-        return Ok(json!({"busy":true}));
+    let _operation = if wait_for_active {
+        OPERATION.lock().await
+    } else {
+        match OPERATION.try_lock() {
+            Ok(operation) => operation,
+            Err(_) => return Ok(json!({"busy":true})),
+        }
     };
+    if !auto_enabled(&app)? {
+        return Ok(json!({"skipped":true}));
+    }
     let access_app = app.clone();
     let access = tauri::async_runtime::spawn_blocking(move || current_access(&access_app))
         .await
@@ -419,6 +459,76 @@ pub(crate) async fn workspace_onedrive_automatic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_waits_for_manual_sync_before_the_workspace_transaction_starts() {
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Waker},
+        };
+
+        let refreshing = MANUAL_SYNC.try_lock().unwrap();
+        assert!(permit_manual_sync().is_ok());
+        let mut wait = pin!(wait_for_manual_sync(true));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(wait.as_mut().poll(&mut context).is_pending());
+        drop(refreshing);
+        assert!(wait.as_mut().poll(&mut context).is_ready());
+        assert!(permit_manual_sync().is_err());
+        cancel_workspace_exit();
+        assert!(permit_manual_sync().is_ok());
+    }
+
+    #[test]
+    fn cancellation_closes_at_the_authorization_commit_boundary() {
+        let cancelled = std::sync::Arc::new(AtomicBool::new(true));
+        let mut pending = Some(cancelled);
+        assert!(begin_login_commit(&mut pending).is_err());
+        assert!(pending.is_none());
+
+        let mut pending = Some(std::sync::Arc::new(AtomicBool::new(false)));
+        assert!(begin_login_commit(&mut pending).is_ok());
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn automatic_sync_requires_the_same_linked_folder() {
+        let mut store = UnlockedArchive {
+            path: PathBuf::new(),
+            password: Zeroizing::new(String::new()),
+            image: Vec::new(),
+            archive: Archive {
+                version: 1,
+                entries: HashMap::from([
+                    (PROVIDER.into(), STANDARD.encode("onedrive")),
+                    (
+                        AUTO.into(),
+                        encode_entry(&json!({"target":"drive/old-folder"})).unwrap(),
+                    ),
+                    (
+                        AUTH.into(),
+                        encode_entry(&json!({
+                            "access_token":"",
+                            "refresh_token":"",
+                            "expires_at":0,
+                            "target":"drive/new-folder"
+                        }))
+                        .unwrap(),
+                    ),
+                ]),
+            },
+        };
+
+        assert!(!automatic_configured(&store).unwrap());
+        store.archive.entries.insert(
+            AUTO.into(),
+            encode_entry(&json!({"target":"drive/new-folder"})).unwrap(),
+        );
+        assert!(automatic_configured(&store).unwrap());
+        store.archive.entries.remove(AUTH);
+        assert!(!automatic_configured(&store).unwrap());
+    }
 
     #[test]
     fn isolates_callback_and_microsoft_response_contract() {

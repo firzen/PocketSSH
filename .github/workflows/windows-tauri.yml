@@ -1,0 +1,26 @@
+name: Windows Tauri development
+on:
+  push:
+    paths: ['desktop/**', 'core/**', 'Cargo.*', 'macos/Sources/PocketSSH/Resources/**', 'scripts/build-tauri-windows.ps1', 'scripts/windows-sqlx.py', '.github/workflows/windows-tauri.yml']
+  pull_request:
+    paths: ['desktop/**', 'core/**', 'Cargo.*', 'macos/Sources/PocketSSH/Resources/**', 'scripts/build-tauri-windows.ps1', 'scripts/windows-sqlx.py', '.github/workflows/windows-tauri.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: ./scripts/build-tauri-windows.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketSSH-windows-x64-tauri-development
+          path: |
+            build/PocketSSH-windows-x64-tauri-development.zip
+            build/PocketSSH-windows-x64-tauri-development.zip.sha256
+          if-no-files-found: error

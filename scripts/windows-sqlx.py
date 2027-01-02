@@ -1,15 +1,19 @@
 """Generate disposable Windows-only SQLx transport override from the locked source."""
+import argparse
 import json
 from pathlib import Path
 import shutil
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--output", type=Path, default=root / "target/windows-sqlx")
+args = parser.parse_args()
 metadata = json.loads(subprocess.check_output([
     "cargo", "metadata", "--locked", "--format-version=1", "--features", "database"
 ], cwd=root))
 package, = (p for p in metadata["packages"] if p["name"] == "sqlx-core" and p["version"] == "0.8.6")
-dest = root / "target/windows-sqlx/sqlx-core"
+dest = args.output.resolve() / "sqlx-core"
 if dest.exists():
     shutil.rmtree(dest)
 shutil.copytree(Path(package["manifest_path"]).parent, dest)

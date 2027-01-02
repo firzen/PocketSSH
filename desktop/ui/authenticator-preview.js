@@ -1,5 +1,6 @@
 (() => {
   const mounted = new WeakSet()
+  const supportsScreenScan = /Mac/.test(navigator.platform)
   const sampleURI = 'otpauth://totp/PocketSSH%3Ademo?secret=PREVIEWONLY'
   const sample = {
     name: 'PocketSSH 示例', issuer: 'PocketSSH 示例', account: 'demo@example.test',
@@ -87,8 +88,12 @@
       picker.showModal()
     }
 
-    screen.disabled = image.disabled = false
-    screen.onclick = () => chooseSource('识别屏幕选区', ['示例选区 · 含二维码', '示例选区 · 无二维码'])
+    screen.hidden = !supportsScreenScan
+    screen.disabled = !supportsScreenScan
+    if (supportsScreenScan) {
+      screen.onclick = () => chooseSource('识别屏幕选区', ['示例选区 · 含二维码', '示例选区 · 无二维码'])
+    }
+    image.disabled = false
     image.onclick = () => chooseSource('导入二维码图片', ['示例图片 · 合成二维码', '示例图片 · 无效二维码'])
     const uriExamples = document.createElement('div')
     uriExamples.className = 'auth-preview-options'
@@ -181,6 +186,8 @@
       }
     }
     const [screenButton, imageButton] = root.querySelectorAll('.preview-actions button')
+    screenButton.hidden = !supportsScreenScan
+    screenButton.disabled = !supportsScreenScan
     const uriField = root.querySelector('.auth-uri input')
     const uriButton = root.querySelector('.auth-uri button')
     const fileInput = document.createElement('input')
@@ -191,7 +198,8 @@
     const open = () => root.isConnected && root.closest('dialog')?.open
     let importing = false
     function setImportDisabled(disabled) {
-      imageButton.disabled = screenButton.disabled = uriButton.disabled = disabled
+      imageButton.disabled = uriButton.disabled = disabled
+      screenButton.disabled = disabled || !supportsScreenScan
     }
     async function importQR(read) {
       if (importing || !open()) return
@@ -226,7 +234,9 @@
       uriField.value = ''
       return importQR(() => invoke('import_authenticator_uri', { uri }))
     }
-    screenButton.onclick = () => importQR(() => invoke('scan_authenticator_screen'))
+    if (supportsScreenScan) {
+      screenButton.onclick = () => importQR(() => invoke('scan_authenticator_screen'))
+    }
     imageButton.onclick = () => fileInput.click()
     fileInput.onchange = () => {
       const file = fileInput.files[0]

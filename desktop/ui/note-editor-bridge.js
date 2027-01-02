@@ -29,6 +29,22 @@ function localizeEditor(options) {
 }
 
 let options
+addEventListener('keydown', event => {
+  const windows = navigator.userAgent.includes('Windows')
+  const command = windows
+    ? event.ctrlKey && !event.altKey && !event.metaKey
+    : event.metaKey
+  if (!options || event.isComposing || event.keyCode === 229 || !command) return
+  const key = event.key.toLowerCase()
+  if (windows && (key === 'k' || key === 'tab')) {
+    event.preventDefault()
+    notify('workspace-navigation', { key, backwards: event.shiftKey })
+    return
+  }
+  if (key !== 'w') return
+  event.preventDefault()
+  if (!event.repeat) notify('close-tab')
+})
 addEventListener('message', event => {
   if (event.source !== parent || event.data?.channel !== 'pocketssh-note') return
   const { type, value } = event.data
