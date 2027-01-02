@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>关于 PocketSSH</title>
+  <link rel="stylesheet" href="about.css">
+  <script src="localization-preview.js" defer></script>
+  <script src="about.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="assets/pocketssh.png" width="72" height="72" alt="">
+      <div>
+        <h1>PocketSSH</h1>
+        <p class="secondary" id="version">版本 —（构建 —）</p>
+      </div>
+    </header>
+    <p>PocketSSH 是一款 SSH 客户端，提供会话管理、多标签终端、文件传输和加密同步。</p>
+    <section aria-labelledby="updates">
+      <h2 id="updates"><span class="update-icon" aria-hidden="true">↓</span>版本更新</h2>
+      <div class="status">
+        <span id="spinner" aria-hidden="true"></span>
+        <p role="status"><span id="result">正在检查更新…</span> <strong id="latest"></strong></p>
+      </div>
+      <div class="actions">
+        <button id="check" type="button" disabled>检查更新</button>
+        <button class="link" id="release" type="button">查看发布页面</button>
+      </div>
+      <p class="caption" id="update-note" hidden>更新检查通过 GitHub 获取正式发布版本，下载后手动安装。</p>
+      <p class="caption" id="preview-note" hidden>界面预览。更新检查和发布操作均为本地模拟。</p>
+      <label class="scenario" for="scenario" hidden>
+        模拟结果
+        <select id="scenario" aria-describedby="preview-note">
+          <option value="current">已是最新版本</option>
+          <option value="unpublished">无正式发布</option>
+          <option value="incomparable">无法比较版本</option>
+          <option value="failed">检查失败</option>
+          <option value="available">发现新版</option>
+        </select>
+      </label>
+      <p class="caption" id="release-feedback" role="status" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

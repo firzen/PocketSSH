@@ -1098,22 +1098,41 @@ pub fn upload_file(
     directory: &str,
     overwrite: bool,
 ) -> Result<Value, String> {
+    let name = std::path::Path::new(local)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("文件名无效")?;
+    let source = std::fs::File::open(local).map_err(|e| format!("无法读取文件：{e}"))?;
+    upload_open_file(id, source, name, directory, overwrite, &Default::default())
+}
+
+pub fn upload_open_file(
+    id: u64,
+    source: std::fs::File,
+    name: &str,
+    directory: &str,
+    overwrite: bool,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Value, String> {
     use russh_sftp::protocol::OpenFlags;
+    use std::sync::atomic::Ordering;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\0']) {
+        return Err("文件名无效".into());
+    }
     let state = begin_transfer(id)?;
+    let is_cancelled = || cancelled.load(Ordering::Acquire) || state.lock().unwrap().cancelled;
     let result = runtime().block_on(async {
-        let mut source = tokio::fs::File::open(local)
-            .await
-            .map_err(|e| format!("无法读取文件：{e}"))?;
+        if is_cancelled() {
+            return Err("上传已取消".into());
+        }
+        let mut source = tokio::fs::File::from_std(source);
         let meta = source.metadata().await.map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err("仅支持普通文件".into());
         }
         state.lock().unwrap().total = meta.len();
-        let name = std::path::Path::new(local)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("文件名无效")?;
         let client = sftp(id).await?;
         let target = format!("{}/{}", directory.trim_end_matches('/'), name);
         let temporary = format!(
@@ -1139,7 +1158,7 @@ pub fn upload_file(
                 .map_err(|e| e.to_string())?;
             let mut buffer = vec![0u8; 65536];
             loop {
-                if state.lock().unwrap().cancelled {
+                if is_cancelled() {
                     return Err("上传已取消".into());
                 }
                 let size = source.read(&mut buffer).await.map_err(|e| e.to_string())?;
@@ -1152,7 +1171,7 @@ pub fn upload_file(
                 state.lock().unwrap().sent += size as u64;
             }
             dest.shutdown().await.map_err(|e| e.to_string())?;
-            if state.lock().unwrap().cancelled {
+            if is_cancelled() {
                 return Err("上传已取消".into());
             }
             if overwrite {

@@ -59,6 +59,71 @@ struct Workspace: View {
             else { searchCollapsed = newValue }
         }
     }
+    #if WORKSPACE_BASELINE
+    @State private var baselineUpload: SessionModel?
+
+    private func configureBaseline() {
+        let arguments = ProcessInfo.processInfo.arguments
+        showNew = arguments.contains("--baseline-chooser")
+        if arguments.contains("--baseline-ssh-form") {
+            connecting = Host(name: "示例连接", address: "ssh.example.invalid", user: "example", port: 22)
+            return
+        }
+        if arguments.contains("--baseline-upload") {
+            let host = Host(name: "示例连接", address: "ssh.example.invalid", user: "example", port: 22)
+            let session = SessionModel(host: host, handle: 0)
+            session.uploadDirectory = "/example/reports"
+            session.uploadFiles = ["summary.md", "details.md"].map { URL(fileURLWithPath: "/example/fixtures/\($0)", isDirectory: false) }
+            baselineUpload = session
+            return
+        }
+        let mode = arguments.first { ["--baseline-mixed", "--baseline-note", "--baseline-note-export", "--baseline-note-attachment", "--baseline-sql", "--baseline-auth", "--baseline-auth-edit"].contains($0) }
+        guard let mode else { return }
+
+        let group = "示例项目"
+        let profile = PostgresProfile(name: "示例数据库", group: group, host: "postgres.example.invalid",
+                                      user: "example", database: "example")
+        let session = PostgresSession(handle: 0, profile: profile, writable: false)
+        session.objects = [["public", "items", "BASE TABLE"]]
+        session.object = session.objects.first
+        session.viewingSQL = mode == "--baseline-sql"
+        if session.viewingSQL {
+            session.sql = "SELECT id, name, status FROM public.items ORDER BY id;"
+        }
+        session.columns = ["id", "name", "status"]
+        session.rows = [["1", "Example item", "active"], ["2", "Sample item", "pending"]]
+
+        let authenticator = AuthenticatorProfile(name: "示例验证器", group: group,
+                                                 issuer: "PocketSSH", account: "example")
+        let note = MarkdownNote(title: "示例便签", group: group, text: """
+            # 部署记录
+
+            ## 检查服务状态
+
+            ```text
+            systemctl status app
+            ```
+
+            - 检查日志
+            - 确认服务正常
+            """)
+        postgresProfiles = [profile]
+        model.postgresTabs = [session]
+        authenticators = [authenticator]
+        authenticatorTabs = [authenticator.id]
+        book.installBaseline(note)
+        if mode.hasPrefix("--baseline-note") {
+            activate(note)
+        } else if mode == "--baseline-auth" || mode == "--baseline-auth-edit" {
+            openAuthenticator(authenticator)
+            if mode == "--baseline-auth-edit" { authenticatorEditor = authenticator }
+        } else {
+            model.selected = session.id
+        }
+        selectActive()
+    }
+    #endif
+
     private func selectActive() {
         guard let id=activeID,let row=connections.first(where: { $0.id == id }) else { return }
         if !query.isEmpty && listing.owners[id] == nil { query = "" }
@@ -717,9 +782,11 @@ struct Workspace: View {
                 }.hidden()
             }
             .sheet(isPresented:$showNew,onDismiss: {
+                #if !WORKSPACE_BASELINE
                 guard let (kind, group) = pendingProject else { return }
                 pendingProject = nil
                 createProject(kind, group)
+                #endif
             }) {
                 ProjectChooser(group:defaultGroup, groups:destinations, bundle:editorBundle,
                                notesReady:book.ready, authReady:authenticatorsReady) { kind, group in
@@ -730,6 +797,9 @@ struct Workspace: View {
             .sheet(item:$notePrompt,onDismiss: { if let n = currentNote { editors[n.id]?.focus() } }) { prompt in
                 NoteForm(prompt:prompt,groups:destinations) { name,group in try savePrompt(prompt,name:name,group:group) }
             }
+            #if WORKSPACE_BASELINE
+            .sheet(item: $baselineUpload) { UploadSheet(session: $0) }
+            #endif
             .sheet(item:$history,onDismiss:focusTerminal) { tab in TerminalHistory(session:tab) }
             .sheet(item:$authenticatorEditor) { a in AuthenticatorEditor(profile:a,save:saveAuthenticator) }
             .sheet(item:$postgresEditor) { profile in
@@ -738,7 +808,12 @@ struct Workspace: View {
                                       hosts:model.hosts,save:savePostgres,connect:openPostgres,test:testPostgres)
             }
             .sheet(item:$connecting,onDismiss:{ replacement = nil; focusTerminal() }) { host in
+                #if WORKSPACE_BASELINE
+                ConnectSheet(host: host) { _, _, _, _ in }
+                    .preferredColorScheme(prefs.scheme)
+                #else
                 ConnectSheet(host:host) { h,c,s,r in model.connect(h,credential:c,save:s,remember:r,replacing:replacement) }.preferredColorScheme(prefs.scheme)
+                #endif
             }
             .alert("PocketSSH",isPresented:Binding(get:{ !model.message.isEmpty },set:{ if !$0 { model.message = "" } })) {
                 if let host = model.failedConnection {
@@ -775,7 +850,11 @@ struct Workspace: View {
                 loadPostgresProfiles()
                 loadAuthenticators()
                 book.load()
+                #if WORKSPACE_BASELINE
+                configureBaseline()
+                #else
                 if book.ready { noteStandby.schedule(editorBundle) }
+                #endif
                 let saved=Set(UserDefaults.standard.stringArray(forKey:"workspace.collapsed") ?? [])
                 collapsedGroups=Set(projectGroups.filter { saved.contains(WorkspaceIndex.folderKey($0)) })
                 if !book.ready { model.message = book.error }
@@ -792,7 +871,13 @@ struct Workspace: View {
                 do { if let data = try Vault.read("hosts.v1") { model.hosts = try JSONDecoder().decode([Host].self,from:data) } }
                 catch { model.message = L("同步资料读取失败，原资料已保留") }
             }
-            .task(id:model.selected) { model.load(); autoSync.startIfNeeded(); await model.observeChanges() }
+            .task(id:model.selected) {
+                #if !WORKSPACE_BASELINE
+                model.load()
+                autoSync.startIfNeeded()
+                await model.observeChanges()
+                #endif
+            }
             .onDisappear {
                 noteStandby.clear()
                 book.save()
@@ -906,7 +991,12 @@ private extension Workspace {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = note.title.replacingOccurrences(of:"/",with:"-") + ".md"
         panel.message = L("导出的 Markdown 和图片均未加密。")
-        guard panel.runModal() == .OK,let url = panel.url else { return }
+        #if WORKSPACE_BASELINE
+        let response = NotePanelBaseline.run(panel)
+        #else
+        let response = panel.runModal()
+        #endif
+        guard response == .OK,let url = panel.url else { return }
         Task { @MainActor in
             do {
                 for ref in AttachmentStore.references(note.text) { try await book.attachments.ensureCached(ref) }
@@ -1066,9 +1156,11 @@ private extension Workspace {
             .contextMenu {
                 Button(L("打开")) { openAuthenticator(a) }
                 Button(L("编辑验证器")) { authenticatorEditor=a }
+                #if !WORKSPACE_BASELINE
                 moveMenu(.authenticator(a))
                 Divider()
                 Button(L("删除"),role:.destructive) { deleteAuthenticator(a) }
+                #endif
             }
     }
     @ViewBuilder var authenticatorTabViews:some View {

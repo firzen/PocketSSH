@@ -37,7 +37,14 @@ const FastTable=Table.extend({markdownTokenizer:{
   }
 }})
 
-const send=(type,value)=>window.webkit.messageHandlers.note.postMessage({type,value})
+const send=(type,value)=>{
+  const message={type,value}
+  if (typeof window.pocketSSHNoteMessage === "function") {
+    window.pocketSSHNoteMessage(message)
+  } else {
+    window.webkit.messageHandlers.note.postMessage(message)
+  }
+}
 const pane=document.querySelector("#edit"),article=document.querySelector("#read")
 const languages=createLowlight(common)
 const lowlight={...languages,
@@ -80,8 +87,11 @@ const Picture=Image.extend({
           retry.onclick=e=>{e.preventDefault();show()}
           dom.replaceChildren(retry)
         }
-        img.src=local&&attachmentRoot?attachmentRoot+src.slice("attachment://".length):src
         dom.replaceChildren(img)
+        if(local&&window.pocketResolveAttachment){
+          window.pocketResolveAttachment(src.slice("attachment://".length))
+            .then(url=>{if(img.parentNode===dom)img.src=url},()=>img.onerror())
+        }else img.src=local&&attachmentRoot?attachmentRoot+src.slice("attachment://".length):src
       }
       if(local||approved.has(src))show()
       else if(/^https:\/\/[^/]/i.test(src)){
@@ -225,11 +235,17 @@ function flushEdit(){
   if(next===text)return
   text=next;send("edit",text)
 }
+let locale
 function configure(o){
   document.documentElement.classList.toggle("light",o.light)
   document.documentElement.style.setProperty("--size",(15+o.size)+"px")
   document.documentElement.style.setProperty("--mono",JSON.stringify(o.font)+",Menlo,monospace")
   labels=o.labels;phrases=o.phrases
+  if(o.locale && locale!==o.locale){
+    locale=o.locale
+    search.localize(phrases)
+    tools.localize()
+  }
   if(mode===o.mode)return
   flushEdit()
   headings.hide()

@@ -18,6 +18,13 @@ final class LocalVault {
     var remembersPassword: Bool { FileManager.default.fileExists(atPath:unlockFile.path) }
     init(directory: URL) { self.directory = directory }
 
+    #if WORKSPACE_BASELINE
+    fileprivate init(baselineDirectory: URL) {
+        directory = baselineDirectory
+        entries = [:]
+    }
+    #endif
+
     private func crypt(_ data: Data, password: String, encrypt: Bool) throws -> Data {
         let result = try Core.call(["op":encrypt ? "vault_encrypt" : "vault_decrypt",
                                    "password":password,"bytes":data.base64EncodedString()])
@@ -110,6 +117,14 @@ final class LocalVault {
         try setRemembered(remember)
     }
     func commit(_ updates: [String:Data], password newPassword: String? = nil, remember: Bool? = nil, removingAttachments:Set<String> = []) throws {
+        #if WORKSPACE_BASELINE
+        guard var next = entries, newPassword == nil, remember == nil, removingAttachments.isEmpty else {
+            throw CoreFailure(message: "Unsupported operation in SwiftUI Workspace baseline.")
+        }
+        next.merge(updates) { _, new in new }
+        try validate(next)
+        entries = next
+        #else
         guard var next = entries, let currentPassword = password, let diskImage else {
             throw CoreFailure(message:L("本机资料尚未解锁，禁止覆盖已有资料"))
         }
@@ -133,16 +148,31 @@ final class LocalVault {
         try writePrivate(bytes,to:file)
         entries = next; password = target; self.diskImage = bytes
         if keepPassword { try setRemembered(true) }
+        #endif
     }
 }
 
 enum Vault {
+    #if WORKSPACE_BASELINE
+    static let store: LocalVault = {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PocketSSH-baseline-" + UUID().uuidString, isDirectory: true)
+        return LocalVault(baselineDirectory: directory)
+    }()
+    #else
     static let store = LocalVault(directory:FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         .appendingPathComponent("PocketSSH",isDirectory:true).appendingPathComponent("vault",isDirectory:true))
+    #endif
     static func read(_ account: String) throws -> Data? { try store.read(account) }
     static func save(_ data: Data, account: String) throws { try store.save(data,account:account) }
 
-    static func legacyRecords() throws -> [String:Data] { try legacyRecords(read:legacyRead) }
+    static func legacyRecords() throws -> [String:Data] {
+        #if WORKSPACE_BASELINE
+        return [:]
+        #else
+        return try legacyRecords(read:legacyRead)
+        #endif
+    }
     static func legacyRecords(read: (String,String) throws -> Data?) throws -> [String:Data] {
         let service = "com.example.pocketssh.native"
         var result: [String:Data] = [:]

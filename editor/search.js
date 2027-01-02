@@ -5,7 +5,27 @@ export function findPanel(active,label){
   const panel=document.createElement("form")
   panel.id="search";panel.hidden=true;panel.onsubmit=e=>e.preventDefault()
   document.body.append(panel)
-  function close(){panel.hidden=true;panel.replaceChildren()}
+  const localized=[]
+  function close(){panel.hidden=true;panel.replaceChildren();localized.length=0}
+  function localize(phrases){for(const render of localized)render(phrases)}
+  function localizedField(key,phrases,value){
+    const input=field(phrases[key]||key,value)
+    localized.push(next=>{
+      const hint=next[key]||key
+      input.placeholder=hint
+      input.setAttribute("aria-label",hint)
+    })
+    return input
+  }
+  function localizedAction(key,fallback,phrases,run,caption){
+    const button=action(phrases[key]||fallback,run,caption)
+    localized.push(next=>{
+      const title=next[key]||fallback
+      button.title=title
+      button.setAttribute("aria-label",title)
+      if(caption===undefined)button.textContent=title
+    })
+  }
   function field(hint,value=""){
     const input=document.createElement("input")
     input.type="text";input.placeholder=hint;input.value=value
@@ -18,6 +38,7 @@ export function findPanel(active,label){
     button.type="button";button.title=title;button.setAttribute("aria-label",title)
     button.textContent=caption;button.onclick=run
     panel.append(button)
+    return button
   }
   function begin(){
     close();panel.hidden=false
@@ -26,7 +47,7 @@ export function findPanel(active,label){
   function open(p){
     begin()
     const ed=active(),selection=ed.state.selection
-    const input=field(p.Find||"Find",ed.state.doc.textBetween(selection.from,selection.to," "))
+    const input=localizedField("Find",p,ed.state.doc.textBetween(selection.from,selection.to," "))
     const output=document.createElement("output")
     let matches=[],index=-1
     function scan(){
@@ -53,11 +74,11 @@ export function findPanel(active,label){
     input.oninput=()=>{scan();step(1)}
     input.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();step(e.shiftKey?-1:1)}}
     panel.append(output)
-    action(p.previous||"Previous",()=>step(-1),"↑")
-    action(p.next||"Next",()=>step(1),"↓")
-    action(p.close||"Close",()=>{close();ed.view.focus()},"×")
+    localizedAction("previous","Previous",p,()=>step(-1),"↑")
+    localizedAction("next","Next",p,()=>step(1),"↓")
+    localizedAction("close","Close",p,()=>{close();ed.view.focus()},"×")
     if(ed.isEditable){
-      const value=field(p.Replace||"Replace")
+      const value=localizedField("Replace",p)
       function apply(all){
         const old=index
         scan()
@@ -67,8 +88,8 @@ export function findPanel(active,label){
         for(const [a,b] of ranges.reverse())tr.insertText(value.value,a,b)
         ed.view.dispatch(tr);scan();step(1)
       }
-      action(p.replace||"Replace",()=>apply(false))
-      action(p["replace all"]||"Replace all",()=>apply(true))
+      localizedAction("replace","Replace",p,()=>apply(false))
+      localizedAction("replace all","Replace all",p,()=>apply(true))
     }
     input.focus();input.select();scan()
   }
@@ -85,9 +106,9 @@ export function findPanel(active,label){
       close()
     }
     action(label("link"),apply,"✓")
-    action(p.close||"Close",close,"×")
+    localizedAction("close","Close",p,close,"×")
     input.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();apply()}}
     input.focus();input.select()
   }
-  return {open,close,link}
+  return {open,close,link,localize}
 }

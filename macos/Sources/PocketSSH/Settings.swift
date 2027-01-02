@@ -9,7 +9,16 @@ struct PreferencesView: View {
     @Environment(\.locale) private var uiLocale
     @ObservedObject private var prefs = AppPreferences.shared
     @ObservedObject var workspace: WorkspaceModel
+    #if WORKSPACE_BASELINE
+    private let syncUnlocked = true
+    private let syncBusy = false
+    private let syncStatus = ""
+    #else
     @ObservedObject private var autoSync = AutoSync.shared
+    private var syncUnlocked: Bool { Vault.store.password != nil }
+    private var syncBusy: Bool { autoSync.busy }
+    private var syncStatus: String { autoSync.status }
+    #endif
     @State private var syncProvider = "s3"
     @State private var syncPassword = ""
     @State private var syncConfirm = ""
@@ -49,6 +58,16 @@ struct PreferencesView: View {
                 .overlay(RoundedRectangle(cornerRadius:12).stroke(selected ? Chrome.mint : Chrome.stroke,lineWidth:selected ? 2 : 1))
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? [.isSelected] : [])
     }
+    private var syncSelection: Binding<String> {
+        #if WORKSPACE_BASELINE
+        .constant("s3")
+        #else
+        $syncProvider
+        #endif
+    }
+    private var s3Form: some View {
+        SyncSheet(workspace:workspace,password:$syncPassword,confirm:$syncConfirm,rememberPassword:rememberPassword)
+    }
     var body: some View {
         let _ = uiLocale
         HStack(spacing:0) {
@@ -75,7 +94,7 @@ struct PreferencesView: View {
             if prefs.section == "关于" {
                 AboutView()
             } else if prefs.section == "同步" {
-                if Vault.store.password != nil {
+                if syncUnlocked {
                     ScrollView {
                         VStack(alignment:.leading,spacing:10) {
                             DisclosureGroup(isExpanded:$showSecurity) {
@@ -89,27 +108,35 @@ struct PreferencesView: View {
                                         }
                                     }.font(.caption)
                                     Toggle(L("在本机保存密码，自动解锁"),isOn:Binding(get:{rememberPassword},set:{enabled in
+                                        #if WORKSPACE_BASELINE
+                                        rememberPassword = enabled
+                                        #else
                                         do {try Vault.store.setRemembered(enabled);rememberPassword=enabled;passwordStatus=""}
                                         catch {passwordStatus=error.localizedDescription}
+                                        #endif
                                     }))
                                     Text(passwordStatus.isEmpty ? L("本机与云端共用；更换密码需成功同步或确认重建云端。") : passwordStatus)
                                         .font(.caption).foregroundStyle(Chrome.secondary)
-                                }.textFieldStyle(.roundedBorder).controlSize(.small).padding(.top,6).disabled(autoSync.busy)
+                                }.textFieldStyle(.roundedBorder).controlSize(.small).padding(.top,6).disabled(syncBusy)
                             } label: {
                                 Label(L("加密与自动解锁"),systemImage:"lock").font(.headline)
                             }.padding(.horizontal,16).padding(.vertical,10).background(Chrome.panel,in:RoundedRectangle(cornerRadius:10))
                             Text(L("工作区自动同步所有分组、SSH、数据库连接和便签。")).font(.caption).foregroundStyle(Chrome.secondary)
-                            Picker(L("同步存储"),selection:$syncProvider) {
+                            Picker(L("同步存储"),selection:syncSelection) {
                                 Text("S3 / R2").tag("s3")
                                 Text("OneDrive").tag("onedrive")
-                            }.pickerStyle(.segmented).labelsHidden().disabled(autoSync.busy)
+                            }.pickerStyle(.segmented).labelsHidden().disabled(syncBusy)
+                            #if WORKSPACE_BASELINE
+                            s3Form
+                            #else
                             if syncProvider == "onedrive" {
                                 OneDriveSheet(workspace:workspace,password:$syncPassword,confirm:$syncConfirm,rememberPassword:rememberPassword)
                             } else {
-                                SyncSheet(workspace:workspace,password:$syncPassword,confirm:$syncConfirm,rememberPassword:rememberPassword)
+                                s3Form
                             }
-                            if !autoSync.status.isEmpty {
-                                Label(Localization.message(autoSync.status),systemImage:"arrow.triangle.2.circlepath")
+                            #endif
+                            if !syncStatus.isEmpty {
+                                Label(Localization.message(syncStatus),systemImage:"arrow.triangle.2.circlepath")
                                     .font(.caption).foregroundStyle(Chrome.secondary)
                             }
                         }.padding(.horizontal,22).padding(.vertical,10)
@@ -156,11 +183,13 @@ struct PreferencesView: View {
         }.frame(width:sidebarWidth + 531,height:620).background(Chrome.background).foregroundStyle(Chrome.primary)
         .tint(Chrome.mint).preferredColorScheme(prefs.scheme)
         .background(SettingsWindowShortcuts())
+        #if !WORKSPACE_BASELINE
         .onAppear {
             syncPassword=Vault.store.password ?? "";syncConfirm=syncPassword;rememberPassword=Vault.store.remembersPassword
             if let data=try? Vault.read("sync-provider.v1"),String(data:data,encoding:.utf8)=="onedrive" {syncProvider="onedrive"}
         }
         .onDisappear {syncPassword="";syncConfirm=""}
+        #endif
     }
 }
 extension NSColor {

@@ -108,9 +108,15 @@ struct UploadSheet: View {
             HStack {
                 Spacer()
                 Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+                #if WORKSPACE_BASELINE
+                Button(L("上传")) {}
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(true)
+                #else
                 Button(L("上传")) { session.startUpload(directory:directory,window:NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(session.status != "已连接" || directory.isEmpty)
+                #endif
             }
         }.padding(24).frame(width:480)
         .onAppear { directory = session.uploadDirectory }

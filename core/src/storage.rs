@@ -888,3 +888,90 @@ mod single_transport_tests {
         fixture.join().unwrap();
     }
 }
+
+#[cfg(test)]
+mod isolated_s3_workspace_test {
+    use super::*;
+    use crate::workspace::v4;
+    use serde_json::json;
+
+    #[test]
+    #[ignore = "requires a loopback TLS S3 service and a pre-created isolated bucket"]
+    fn first_push_peer_pull_and_conflicts() {
+        let env = |name| std::env::var(name).unwrap();
+        let endpoint = env("POCKETSSH_S3_TEST_ENDPOINT");
+        let url = Url::parse(&endpoint).unwrap();
+        assert!(url
+            .host_str()
+            .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1")));
+        let mut store = S3::new(S3Config {
+            endpoint,
+            region: "us-east-1".into(),
+            access_key: env("POCKETSSH_S3_TEST_ACCESS_KEY"),
+            secret_key: env("POCKETSSH_S3_TEST_SECRET_KEY"),
+            prefix: format!("isolated-{}", hash(&rand::random::<[u8; 16]>())),
+            bucket: env("POCKETSSH_S3_TEST_BUCKET"),
+        })
+        .unwrap();
+        let certificate = std::fs::read(env("POCKETSSH_S3_TEST_CA")).unwrap();
+        store.client = Client::builder()
+            .no_proxy()
+            .add_root_certificate(reqwest::Certificate::from_pem(&certificate).unwrap())
+            .build()
+            .unwrap();
+
+        let test = json!({"op":"s3_test"});
+        assert_eq!(v4::dispatch(&store, &test).unwrap()["count"], 0);
+        let password = zeroize::Zeroizing::new(hash(&rand::random::<[u8; 32]>()));
+        let mut first = json!({
+            "op":"sync","password":password.as_str(),"hosts":[],"postgres":[],
+            "authenticators":[],"groups":["Sync"],"notes":[{
+                "id":"186CBF82-4443-4465-90FB-28DD3F72976F","title":"Note","group":"Sync",
+                "modified":1.0,"revision":"B9ED4AE6-A0F7-4116-A55D-D7EDE309CD55","text":"original"
+            }]
+        });
+        let pushed = v4::dispatch(&store, &first).unwrap();
+        assert_eq!(pushed["uploaded"], true);
+        assert_eq!(v4::dispatch(&store, &test).unwrap()["count"], 1);
+        let mut peer = first.clone();
+        peer["notes"] = json!([]);
+        peer["groups"] = json!([]);
+        let pulled = v4::dispatch(&store, &peer).unwrap();
+        assert_eq!(pulled["notes"][0]["text"], "original");
+        assert_ne!(pulled["uploaded"], true);
+
+        let original = store.read_named("workspace-v4.enc").unwrap().unwrap();
+        let mut rebuild = first.clone();
+        rebuild["op"] = json!("sync_rebuild");
+        rebuild["confirmed"] = json!(false);
+        assert!(v4::dispatch(&store, &rebuild).is_err());
+        assert_eq!(
+            store.tag_named("workspace-v4.enc").unwrap().unwrap(),
+            original.etag
+        );
+
+        first["workspaceBaseline"] = pushed["workspaceBaseline"].clone();
+        first["notes"][0]["text"] = json!("first edit");
+        first["notes"][0]["modified"] = json!(2.0);
+        assert_eq!(v4::dispatch(&store, &first).unwrap()["uploaded"], true);
+        assert_eq!(
+            store
+                .write_named("workspace-v4.enc", Some(&original.etag), &original.bytes)
+                .unwrap_err(),
+            "SYNC_CONFLICT"
+        );
+        peer["notes"] = pulled["notes"].clone();
+        peer["groups"] = pulled["groups"].clone();
+        peer["workspaceBaseline"] = pulled["workspaceBaseline"].clone();
+        peer["notes"][0]["text"] = json!("second edit");
+        peer["notes"][0]["modified"] = json!(3.0);
+        let merged = v4::dispatch(&store, &peer).unwrap();
+        let texts: std::collections::BTreeSet<_> = merged["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["first edit", "second edit"].into_iter().collect());
+    }
+}

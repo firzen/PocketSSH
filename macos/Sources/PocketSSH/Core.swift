@@ -8,6 +8,9 @@ struct CoreFailure: Error, LocalizedError {
 }
 enum Core {
     static func call(_ request: [String: Any]) throws -> [String: Any] {
+        #if WORKSPACE_BASELINE
+        throw CoreFailure(message: "SwiftUI Workspace baseline has no core connection.")
+        #else
         let bytes = try JSONSerialization.data(withJSONObject: request)
         guard let input = String(data: bytes, encoding: .utf8), let output = input.withCString({ rustCall($0) }) else { throw CoreFailure(message: L("核心未返回结果")) }
         defer { rustFree(output) }
@@ -15,6 +18,7 @@ enum Core {
         guard let result = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else { throw CoreFailure(message: L("核心响应无效")) }
         guard result["ok"] as? Bool == true else { throw CoreFailure(message: result["error"] as? String ?? L("核心操作失败"),rebuildSuggested: result["rebuildSuggested"] as? Bool ?? false) }
         return result["data"] as? [String: Any] ?? [:]
+        #endif
     }
 }
 struct Credential: Codable, Equatable {

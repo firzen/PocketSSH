@@ -276,7 +276,12 @@ enum NoteMode: String, CaseIterable {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png,.jpeg,.gif,.webP]
         panel.allowsMultipleSelection = true
-        guard panel.runModal() == .OK else { return }
+        #if WORKSPACE_BASELINE
+        let response = NotePanelBaseline.run(panel)
+        #else
+        let response = panel.runModal()
+        #endif
+        guard response == .OK else { return }
         for file in panel.urls {
             do {
                 guard let size = try file.resourceValues(forKeys:[.fileSizeKey]).fileSize,size <= AttachmentStore.limit else { throw AttachmentStore.badImage }
@@ -351,6 +356,16 @@ struct NotePanel: View {
                     Button(L("导出 Markdown…"),action:export)
                 } label: { Image(systemName:"ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }.padding(.horizontal,18).frame(height:46)
+            #if WORKSPACE_BASELINE
+            .task {
+                let arguments = ProcessInfo.processInfo.arguments
+                guard arguments.contains("--baseline-note-export") ||
+                    arguments.contains("--baseline-note-attachment") else { return }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                if arguments.contains("--baseline-note-export") { export() }
+                else { editor.chooseImage() }
+            }
+            #endif
             Divider()
             ZStack {
                 MarkdownWebView(editor:editor)

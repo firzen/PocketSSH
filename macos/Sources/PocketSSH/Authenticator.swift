@@ -8,6 +8,7 @@ struct AuthenticatorEditor:View {
     @State private var draft = AuthenticatorProfile()
     @State private var uri = ""
     @State private var error = ""
+    #if !WORKSPACE_BASELINE
     @State private var capturing = false
     @State private var importRevision = 0
     private func importURI(_ text:String) {
@@ -18,9 +19,22 @@ struct AuthenticatorEditor:View {
             draft = value; uri = ""; error = ""
         } catch { self.error = error.localizedDescription }
     }
+    #endif
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
             SheetHeading(title:L("验证器"),subtitle:L("导入后请确认服务名称和账号"),symbol:"number.circle")
+            #if WORKSPACE_BASELINE
+            HStack {
+                Button(L("识别屏幕选区")) {}
+                Button(L("导入二维码图片")) {}
+            }.disabled(true)
+            FieldCaption(L("验证器链接")) {
+                HStack {
+                    SecureField("otpauth://totp/…",text:$uri)
+                    Button(L("解析")) {}
+                }.disabled(true)
+            }
+            #else
             HStack {
                 Button(L("识别屏幕选区")) {
                     capturing = true
@@ -41,13 +55,24 @@ struct AuthenticatorEditor:View {
                     Button(L("解析")) { importURI(uri) }.disabled(uri.isEmpty)
                 }
             }
+            #endif
             Divider()
             FieldCaption(L("名称")) { TextField("",text:$draft.name) }
             FieldCaption(L("分组")) { TextField(L("未分组"),text:$draft.group) }
             FieldCaption(L("服务名称")) { TextField("",text:$draft.issuer) }
             FieldCaption(L("账号")) { TextField("",text:$draft.account) }
+            #if WORKSPACE_BASELINE
+            HStack(spacing:8) {
+                Text(L("密钥（Base32）")).font(.system(size:11))
+                    .foregroundStyle(Chrome.secondary).frame(width:120,alignment:.leading)
+                SecureField("",text:$draft.secret)
+                Button {} label: { Image(systemName:"eye") }
+                Button {} label: { Image(systemName:"doc.on.doc") }
+            }.buttonStyle(.borderless).disabled(true).frame(minHeight:24)
+            #else
             ProtectedKeyField(title: L("密钥（Base32）"), placeholder: "", value: $draft.secret)
                 .id(importRevision)
+            #endif
             HStack {
                 Picker(L("算法"),selection:$draft.algorithm) { ForEach(["SHA1","SHA256","SHA512"],id:\.self) { Text($0) } }
                 Picker(L("位数"),selection:$draft.digits) { ForEach(6...8,id:\.self) { Text(String($0)).tag($0) } }
@@ -59,10 +84,14 @@ struct AuthenticatorEditor:View {
             HStack {
                 Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
+                #if WORKSPACE_BASELINE
+                Button(L("保存")) {}.disabled(true)
+                #else
                 Button(L("保存")) {
                     do { try save(draft); dismiss() }
                     catch { self.error = error.localizedDescription }
                 }.keyboardShortcut(.defaultAction).disabled(capturing)
+                #endif
             }
         }.padding(26).frame(width:540).background(Chrome.panel)
             .onAppear { draft = profile }
@@ -77,6 +106,12 @@ struct AuthenticatorSidebarPreview:View {
     @ObservedObject private var prefs = AppPreferences.shared
 
     var body:some View {
+        #if WORKSPACE_BASELINE
+        Text(String(repeating:"•",count:profile.digits))
+            .font(.system(size:(compact ? 12 : 14)+prefs.interfaceSize,weight:.medium,design:.monospaced))
+            .fixedSize()
+            .accessibilityLabel(Text(L("验证码")))
+        #else
         TimelineView(.periodic(from:.now,by:1)) { context in
             let result = phase == .active ? try? Core.call(["op":"authenticator_code","item":profile.json,"timestamp":Int(context.date.timeIntervalSince1970)]) : nil
             let remaining = result?["remaining"] as? Int ?? 0
@@ -90,6 +125,7 @@ struct AuthenticatorSidebarPreview:View {
             .accessibilityLabel(Text(L("验证码")))
             .accessibilityValue(Text(result?["code"] as? String ?? "–"))
         }
+        #endif
     }
 }
 
@@ -101,6 +137,23 @@ struct AuthenticatorPanel:View {
     @State private var qrImage:NSImage?
     @State private var qrError = ""
     var body:some View {
+        #if WORKSPACE_BASELINE
+        VStack(spacing:18) {
+            Image(systemName:"number.circle").font(.system(size:42)).foregroundStyle(Chrome.mint)
+            Text(profile.name).font(.title2)
+            Text(profile.account).foregroundStyle(Chrome.secondary)
+            Text(String(repeating:"•",count:profile.digits))
+                .font(.system(size:48,weight:.medium,design:.monospaced))
+                .textSelection(.disabled)
+            ProgressView(value:0,total:Double(profile.period)).frame(width:230)
+            Text(L("剩余 {0} 秒","0")).monospacedDigit().foregroundStyle(Chrome.secondary)
+            Button(L("复制验证码")) {}.disabled(true)
+            Button(L("生成二维码")) {}.disabled(true)
+            Button(L("编辑验证器"),action:edit)
+            Text(L("验证码由设备时间生成。密钥随加密工作区同步。"))
+                .font(.caption).foregroundStyle(Chrome.secondary)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        #else
         TimelineView(.periodic(from:.now,by:1)) { context in
             let result = phase == .active ? try? Core.call(["op":"authenticator_code","item":profile.json,"timestamp":Int(context.date.timeIntervalSince1970)]) : nil
             VStack(spacing:18) {
@@ -142,5 +195,6 @@ struct AuthenticatorPanel:View {
         }
         .onChange(of:phase) { _, value in if value != .active { qrImage = nil } }
         .onDisappear { qrImage = nil }
+        #endif
     }
 }

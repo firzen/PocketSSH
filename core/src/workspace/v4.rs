@@ -369,6 +369,28 @@ fn attempt(
     if !required.is_empty() {
         return Ok(json!({"requiredUploads":required}));
     }
+    // Eager-cache clients can stage the exact attachment set before publishing.
+    // A concurrent merge may change the manifest, so compare the keys on every attempt.
+    if let Some(checked) = r.get("stagedAttachmentKeys") {
+        let checked = checked.as_object().ok_or(INVALID)?;
+        let mut missing = Map::new();
+        for keys in next
+            .items
+            .iter()
+            .filter_map(|item| item.data["attachmentKeys"].as_object())
+        {
+            for (id, key) in keys {
+                if checked.get(id) != Some(key) {
+                    if missing.insert(id, key).is_some_and(|previous| previous != key) {
+                        return Err(INVALID.into());
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() {
+            return Ok(json!({"requiredAttachmentKeys":missing}));
+        }
+    }
     let old_ids: Set<_> = bodies.values().map(|b| b.id.clone()).collect();
     let mut staged = Set::new();
     let discard = |ids: &Set<String>| {
@@ -947,6 +969,13 @@ mod tests {
         let op = json!({"workspaceVersion":4,"attachment":id,"ciphertext":B64.encode(data)});
         assert_eq!(transfer(&store, &op).unwrap()["verified"], true);
         r["verifiedAttachments"] = json!([id]);
+        r["stagedAttachmentKeys"] = json!({});
+        assert_eq!(
+            dispatch(&store, &r).unwrap()["requiredAttachmentKeys"],
+            r["notes"][0]["attachmentKeys"]
+        );
+        assert!(store.index_tag().unwrap().is_none());
+        r["stagedAttachmentKeys"] = r["notes"][0]["attachmentKeys"].clone();
         let mut a = run(&store, &r);
         let delete =
             json!({"workspaceVersion":4,"attachment":id,"remove":true,"password":r["password"]});

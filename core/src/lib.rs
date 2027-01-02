@@ -9,6 +9,7 @@ mod database_tunnel;
 mod onedrive;
 mod single;
 mod ssh;
+pub use ssh::upload_open_file;
 mod storage;
 mod sync;
 mod workspace;

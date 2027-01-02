@@ -92,11 +92,17 @@ struct AboutView: View {
                         Button(L("检查更新")) { Task { await release.check() } }.disabled(release.checking)
                         Link(L(release.latestVersion == nil ? "查看发布页面" : "下载新版本"),destination:ReleaseCheck.releasesURL)
                     }
+                    #if WORKSPACE_BASELINE
+                    .disabled(true)
+                    #endif
                     Text(L("更新检查通过 GitHub 获取正式发布版本，下载后手动安装。"))
                         .font(.caption).foregroundStyle(Chrome.secondary)
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
                     .background(Chrome.panel,in:RoundedRectangle(cornerRadius:10))
             }.padding(22)
-        }.task { await release.check() }
+        }
+        #if !WORKSPACE_BASELINE
+        .task { await release.check() }
+        #endif
     }
 }

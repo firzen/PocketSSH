@@ -15,11 +15,30 @@ export function toolbar(active,label,command,send){
   popup.hidden=true
   let anchor,frame,highlightCell
   const buttons={}
+  const menuLabels=[]
+  function localize(){
+    for(const [id,control] of Object.entries(buttons)){
+      control.title=label(id)
+      control.setAttribute("aria-label",label(id))
+    }
+    for(const render of menuLabels)render()
+    refresh()
+  }
+  function menuLabel(control,text,caption){
+    const render=()=>{
+      control.title=text()
+      control.setAttribute("aria-label",control.title)
+      caption.data=control.title
+    }
+    menuLabels.push(render)
+    render()
+  }
   function close(){
     anchor?.setAttribute("aria-expanded","false")
     anchor=highlightCell=null
     popup.hidden=true
     popup.replaceChildren()
+    menuLabels.length=0
   }
   function button(parent,title,run){
     const b=element(parent,"button")
@@ -86,15 +105,21 @@ export function toolbar(active,label,command,send){
     const source=document.body.dataset.mode!=="live"
     if(source||active().isActive("table")){
       const ops=element(popup,"div","table-ops")
-      for(const id of ["addRow","addCol","delRow","delCol","align"])
-        button(ops,label(id),()=>choose(id)).textContent=label(id)
+      for(const id of ["addRow","addCol","delRow","delCol","align"]){
+        const control=button(ops,label(id),()=>choose(id))
+        const caption=document.createTextNode("")
+        control.append(caption)
+        menuLabel(control,()=>label(id),caption)
+      }
     }
   }
   function headingMenu(){
     for(let level=0;level<=6;level++){
       const title=level?label("heading")+" "+level:label("paragraph")
       const b=button(popup,title,()=>choose("heading",{level}))
-      b.textContent=title
+      const caption=document.createTextNode(title)
+      b.append(caption)
+      menuLabel(b,()=>level?label("heading")+" "+level:label("paragraph"),caption)
       b.style.fontSize=level?Math.max(14,24-2*level)+"px":"14px"
       b.style.fontWeight=level?"600":"400"
       b.classList.toggle("lit",buttons.heading.firstChild.textContent===title)
@@ -104,7 +129,9 @@ export function toolbar(active,label,command,send){
   function moreMenu(){
     for(const id of overflow){
       const b=button(popup,label(id),()=>choose(id))
-      b.append(buttons[id].firstChild.cloneNode(true),label(id))
+      const caption=document.createTextNode(label(id))
+      b.append(buttons[id].firstChild.cloneNode(true),caption)
+      menuLabel(b,()=>label(id),caption)
       b.classList.toggle("lit",buttons[id].getAttribute("aria-pressed")==="true")
     }
   }
@@ -276,5 +303,5 @@ export function toolbar(active,label,command,send){
     if(anchor){close();return true}
     return phone?.dismiss()||false
   }
-  return {close(){close();phone?.dismiss()},refresh,back}
+  return {close,refresh,back,localize}
 }

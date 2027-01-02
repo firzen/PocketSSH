@@ -151,6 +151,14 @@ struct MarkdownNote: Identifiable, Codable, Equatable {
     func open(_ id:UUID) { if !openIDs.contains(id) { openIDs.append(id) } }
     func close(_ id:UUID) { openIDs.removeAll { $0 == id }; generation[id] = nil }
 
+    #if WORKSPACE_BASELINE
+    func installBaseline(_ note: MarkdownNote) {
+        archive = Archive(items: [note], groups: [note.group])
+        openIDs = [note.id]
+        loaded = true
+    }
+    #endif
+
     func load() {
         guard !loaded else { return }
         do {

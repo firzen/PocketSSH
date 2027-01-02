@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="zh-CN" class="compact-rows">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PocketSSH Desktop Development</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="authenticator-preview.css">
+  <script defer src="authenticator-preview.js"></script>
+  <link rel="stylesheet" href="startup-preview.css">
+  <script defer src="startup-preview.js"></script>
+  <script defer src="localization-preview.js"></script>
+  <script defer src="about.js"></script>
+  <script defer src="workspace.js"></script>
+  <script defer src="onedrive-settings.js"></script>
+</head>
+<body>
+  <aside id="workspace-sidebar" aria-label="工作区">
+    <header class="workspace-heading">
+      <strong>工作区</strong>
+      <button id="new-session" class="icon-button" type="button" aria-label="新建项目" title="新建项目（⌘N）">＋</button>
+      <button id="workspace-options" class="icon-button" type="button" aria-label="工作区选项" aria-haspopup="true" aria-expanded="false">⋯</button>
+    </header>
+    <div id="workspace-menu" class="popover" hidden>
+      <button id="show-details" type="button" aria-pressed="false">工作区显示详情</button>
+      <button id="group-view" type="button" aria-pressed="true">分组视图</button>
+      <button id="category-view" type="button" aria-pressed="false">分类视图</button>
+      <button id="expand-groups" type="button">全部展开</button>
+      <button id="collapse-groups" type="button">全部折叠</button>
+    </div>
+    <label class="workspace-search">
+      <span aria-hidden="true">⌕</span>
+      <input id="host-search" type="search" aria-label="搜索工作区" placeholder="搜索">
+      <kbd aria-hidden="true">⌘K</kbd>
+    </label>
+    <div class="workspace-tree" id="workspace-tree" tabindex="0" aria-label="项目列表">
+      <p id="workspace-layout-status" class="preview-note" role="status"></p>
+      <nav id="hosts" aria-label="工作区项目"></nav>
+      <nav id="sessions" aria-label="SSH 会话" hidden></nav>
+      <p id="empty-tree">暂无项目，点击 + 添加</p>
+    </div>
+    <section id="database-objects" aria-label="数据库对象" hidden></section>
+    <template id="database-objects-template">
+      <div class="database-object-view">
+        <header><strong>数据库对象</strong><button type="button" disabled aria-label="刷新数据库对象">↻</button></header>
+        <input id="database-object-search" type="search" aria-label="搜索表或视图" placeholder="搜索表或视图">
+        <details open><summary>public</summary><button type="button" aria-current="true">▦ items</button></details>
+        <p hidden>没有匹配的表或视图</p>
+      </div>
+    </template>
+    <footer class="workspace-footer">
+      <button id="settings-button" type="button" class="plain-button">⚙ 设置</button>
+      <button id="workspace-sync" class="plain-button" type="button" hidden><span aria-hidden="true">↻</span> 同步</button>
+      <button id="unlock-workspace" type="button" class="plain-button">解锁副本</button>
+      <button id="add-host" type="button" class="plain-button" hidden>添加主机</button>
+    </footer>
+  </aside>
+  <div id="sidebar-divider" role="separator" aria-label="工作区侧栏宽度" aria-orientation="vertical"
+       aria-valuemin="220" aria-valuemax="380" aria-valuenow="380" tabindex="0"></div>
+  <main>
+    <header class="session-heading">
+      <button id="toggle-sidebar" class="icon-button" type="button" aria-label="切换侧栏" title="切换侧栏（⌘B）" aria-expanded="true">◫</button>
+      <span id="session-placeholder">⌨ 会话</span>
+      <nav id="tabs" aria-label="会话标签"></nav>
+      <button id="duplicate-current" class="icon-button" aria-label="新建同主机会话" type="button" hidden>＋</button>
+    </header>
+    <section id="empty">
+      <div class="terminal-glyph" aria-hidden="true">›_</div>
+      <h1>没有打开的项目</h1>
+      <p id="empty-hint">添加 SSH、PostgreSQL 或 Markdown 便签。</p>
+      <button id="empty-new" type="button">新建项目</button>
+    </section>
+    <section id="terminal" hidden aria-label="SSH 终端">
+      <div id="transfer-status" hidden aria-label="ZMODEM 传输状态">
+        <span></span><progress aria-label="文件传输进度"></progress><output></output><button type="button" disabled>取消传输</button>
+      </div>
+      <div id="upload-progress" hidden aria-label="SFTP 上传状态">
+        <span id="upload-progress-file"></span><progress id="upload-progress-bytes" aria-label="文件上传进度"></progress>
+        <button id="upload-cancel" type="button">取消上传</button>
+        <button id="upload-details" type="button" hidden>查看上传结果</button>
+      </div>
+      <div id="screen">
+        <pre id="output" aria-label="终端输出"></pre>
+        <textarea id="input" aria-label="终端输入" rows="1" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+      </div>
+    </section>
+    <section id="note" aria-label="便签只读预览" hidden>
+      <div id="note-editor-view"></div>
+    </section>
+    <section id="project-workspace-preview" hidden aria-label="项目工作区界面预览">
+      <div class="preview-strip"><span>界面预览</span><button id="close-project-workspace" type="button">关闭预览</button></div>
+      <div id="project-workspace-body" tabindex="-1"></div>
+    </section>
+    <p id="error" role="alert" hidden></p>
+    <footer class="session-footer">
+      <span id="status" role="status"></span>
+      <span class="session-footer-summary"><span id="session-protocol">SSH · UTF-8</span><span id="session-count">0 个会话</span></span>
+    </footer>
+  </main>
+  <div id="project-menu" class="popover" role="group" aria-label="项目操作" hidden></div>
+  <dialog id="database-close-preview" class="native-sheet" aria-labelledby="database-close-title">
+    <h2 id="database-close-title">关闭数据库标签？</h2>
+    <p id="database-close-reason"></p>
+    <div class="actions"><button type="button" data-dismiss="database-close-preview" autofocus>取消</button><button type="button" id="database-close-confirm">关闭标签</button></div>
+  </dialog>
+  <dialog id="note-file-preview" class="native-sheet" aria-labelledby="note-file-title">
+    <h2 id="note-file-title"></h2>
+    <label id="note-file-choose">选择文件<input id="note-file-input" type="file" accept=".md,.markdown,text/markdown,text/plain"></label>
+    <label id="note-file-name-row" hidden>文件名<input id="note-file-name" readonly></label>
+    <p id="note-file-feedback" role="status"></p>
+    <pre id="note-file-content" hidden></pre>
+    <p class="preview-note">界面预览，暂不写入便签或文件。</p>
+    <div class="actions"><button type="button" data-dismiss="note-file-preview" autofocus>取消</button><button id="note-file-confirm" type="button" disabled>确认</button></div>
+  </dialog>
+  <dialog id="database-cell-detail" class="native-sheet" aria-labelledby="database-cell-title">
+    <h2 id="database-cell-title">单元格详情</h2>
+    <pre id="database-cell-value" tabindex="0"></pre>
+    <div class="actions"><button type="button" data-dismiss="database-cell-detail">关闭</button></div>
+  </dialog>
+  <dialog id="database-export-preview" class="native-sheet" aria-labelledby="database-export-title">
+    <h2 id="database-export-title">导出 CSV</h2>
+    <p id="database-export-scope"></p>
+    <label>文件名<input id="database-export-filename" readonly></label>
+    <pre id="database-export-example"></pre>
+    <p class="preview-note">界面预览，暂不写入文件。</p>
+    <div class="actions"><button type="button" data-dismiss="database-export-preview" autofocus>取消</button><button type="button" disabled>保存</button></div>
+  </dialog>
+  <dialog id="sql-review-preview" class="native-sheet" aria-labelledby="sql-review-title">
+    <header class="sheet-heading"><span class="sheet-symbol" aria-hidden="true">⚠</span><div><h2 id="sql-review-title">确认执行 SQL？</h2><p id="sql-review-database"></p></div></header>
+    <label>执行范围<select id="sql-review-scope"><option value="current">当前语句</option><option value="selection">选中语句</option><option value="all">运行全部</option></select></label>
+    <pre id="sql-review-statement"></pre>
+    <p>此操作可能更改数据，执行后无法保证撤销。</p>
+    <p class="preview-note">界面预览，暂不执行 SQL。</p>
+    <div class="actions"><button type="button" data-dismiss="sql-review-preview" autofocus>取消</button><button type="button" disabled>确认执行</button></div>
+  </dialog>
+  <dialog id="project-delete-preview" class="native-sheet" aria-labelledby="project-delete-title">
+    <header class="sheet-heading"><span class="sheet-symbol" aria-hidden="true">⚠</span><div><h2 id="project-delete-title"></h2><p id="project-delete-detail"></p></div></header>
+    <label id="project-delete-destination" hidden>目标分组<select></select></label>
+    <p class="preview-note">界面预览，删除操作暂不可用。</p>
+    <p id="project-delete-error" role="alert" hidden></p>
+    <div class="actions"><button type="button" data-dismiss="project-delete-preview" autofocus>取消</button><button id="project-delete-confirm" type="button" disabled>删除</button></div>
+  </dialog>
+  <dialog id="project-chooser" class="project-chooser">
+    <header class="chooser-header">
+      <h2>新建项目</h2>
+      <label>添加到 <select id="project-group"><option>未分组</option></select></label>
+      <button type="button" class="icon-button" data-dismiss="project-chooser" aria-label="关闭">⊗</button>
+    </header>
+    <div class="chooser-grid" aria-label="项目类型">
+      <button type="button" data-project="ssh"><kbd>1</kbd><span class="art-terminal" aria-hidden="true">›_</span><span>SSH 连接</span></button>
+      <button type="button" data-project="mysql"><kbd>2</kbd><span class="art-database" aria-hidden="true"><img src="assets/mysql.png" alt=""></span><span>MySQL</span></button>
+      <button type="button" data-project="postgres"><kbd>3</kbd><span class="art-database" aria-hidden="true"><img src="assets/postgres.png" alt=""></span><span>PostgreSQL</span></button>
+      <button type="button" data-project="note"><kbd>4</kbd><span class="art-note" aria-hidden="true"># Md</span><span>Markdown 便签</span></button>
+      <button type="button" data-project="auth"><kbd>5</kbd><span class="art-auth" aria-hidden="true">123 456</span><span>验证器</span></button>
+      <button type="button" data-project="folder"><kbd>6</kbd><span class="art-folder" aria-hidden="true">＋</span><span>新建分组</span></button>
+    </div>
+  </dialog>
+  <dialog id="project-preview" class="native-sheet">
+    <header class="sheet-heading">
+      <span class="sheet-symbol" aria-hidden="true" id="project-symbol"></span>
+      <div><h2 id="project-title"></h2><p id="project-subtitle"></p></div>
+    </header>
+    <div id="project-fields"></div>
+    <p id="project-group-error" role="alert" hidden></p>
+    <p class="preview-note">界面预览，暂不保存或连接。</p>
+    <div class="actions native-actions">
+      <button type="button" data-dismiss="project-preview">取消</button>
+      <button id="preview-project-workspace" type="button">预览项目界面</button>
+      <button id="connect-database" type="button" class="primary-button" hidden>连接</button>
+      <button id="save-project-group" type="button" class="primary-button" disabled>保存</button>
+    </div>
+  </dialog>
+  <template id="database-fields">
+    <label>连接名称<input data-db-field="name"></label>
+    <div class="form-columns address-columns">
+      <label>主机地址<input data-db-field="host" required></label><label>端口<input data-preview-port data-db-field="port" type="number" min="1" max="65535" required></label>
+    </div>
+    <div class="form-columns"><label>分组<input data-preview-group data-db-field="group"></label><label>用户名<input data-db-field="user" required></label></div>
+    <label>数据库名<input data-db-field="database" required></label>
+    <label>密码<input data-db-field="password" type="password" autocomplete="off"></label>
+    <label class="check-row"><input type="checkbox" data-db-remember>加密保存数据库密码</label>
+    <label class="check-row"><input type="checkbox" data-db-save checked>连接时保存配置</label>
+    <label>连接模式<select data-db-field="mode"><option value="readonly">只读</option><option value="readwrite">读写</option></select></label>
+    <details>
+      <summary>SSH 隧道与 TLS</summary>
+      <label>SSH 隧道<select data-db-field="tunnel"><option value="">直接连接</option></select></label>
+      <label>TLS<select data-db-field="tls"><option value="verify-full">验证证书和主机名</option><option value="disable">关闭 TLS</option></select></label>
+      <label>CA PEM<textarea data-db-field="ca" rows="3"></textarea></label>
+    </details>
+  </template>
+  <template id="note-fields"><label>名称<input data-preview-name></label><label>分组<input data-preview-group placeholder="未分组"></label></template>
+  <template id="folder-fields"><label>名称<input data-preview-name></label></template>
+  <template id="auth-fields">
+    <div class="actions preview-actions"><button type="button" disabled>识别屏幕选区</button><button type="button" disabled>导入二维码图片</button></div>
+    <div class="auth-uri"><label>验证器链接<input type="password" placeholder="otpauth://totp/…" autocomplete="off"></label><button type="button" disabled>解析</button></div>
+    <hr>
+    <label>名称<input data-preview-name></label><label>分组<input data-preview-group></label>
+    <label>服务名称<input data-auth-issuer></label><label>账号<input data-auth-account></label>
+    <div class="auth-key"><label>密钥（Base32）<input data-auth-secret type="password" autocomplete="off"></label><button type="button" disabled>显示</button><button type="button" disabled>复制</button></div>
+    <div class="form-columns auth-parameters">
+      <label>算法<select><option>SHA1</option><option>SHA256</option><option>SHA512</option></select></label>
+      <label>位数<select><option>6</option><option>7</option><option>8</option></select></label>
+      <label>更新间隔（秒）<input type="number" value="30"></label>
+    </div>
+  </template>
+  <template id="database-workspace">
+    <section class="database-preview">
+      <header class="feature-bar"><strong>◇ <span data-engine></span> ▾</strong><span data-database-name>/  示例数据库</span><span class="mode-badge">♙ 只读</span><details class="database-scenario"><summary>预览状态</summary><label>选择状态
+        <select data-db-state>
+          <option value="ready">正常结果</option><option value="paged">分页结果</option><option value="no-object">无已选对象</option>
+          <option value="object-error">对象加载失败</option><option value="empty">空结果集</option>
+          <option value="affected">影响 0 行</option><option value="busy">执行中</option>
+          <option value="42601">语法错误</option><option value="57014">取消或超时</option>
+          <option value="42501">权限不足</option><option value="25006">只读事务</option>
+          <option value="08006">已断开</option>
+        </select>
+      </label></details></header>
+
+      <div class="database-notice" hidden><span role="status"></span><button type="button" data-db-retry hidden>重试预览</button></div>
+      <nav class="database-modes" aria-label="数据库视图">
+        <button type="button" aria-current="true">数据</button><button type="button">结构</button><button type="button">索引</button><button type="button">SQL</button>
+        <button type="button" disabled class="database-stop">停止</button>
+      </nav>
+      <div class="feature-bar feature-tools database-tools">
+        <strong>public.items</strong>
+        <details class="database-filters">
+          <summary>筛选</summary>
+          <form>
+            <label>排序 <select name="sort"><option value="">默认</option><option>id</option><option>name</option><option>status</option></select></label>
+            <label><input type="checkbox" name="descending"> 降序</label>
+            <label>筛选 <select name="column"><option value="">默认</option><option>id</option><option>name</option><option>status</option></select></label>
+            <label>筛选值 <input name="value" disabled></label>
+            <div class="actions"><button type="reset">清除</button><button type="submit">应用</button></div>
+          </form>
+        </details>
+        <button type="button" disabled aria-label="刷新结果">↻</button><button type="button" data-db-export>导出 CSV</button>
+      </div>
+      <div class="database-sql" hidden>
+        <div class="feature-bar"><button type="button" disabled>▶ 运行 SQL</button><button type="button" disabled>运行全部</button><button type="button" data-sql-review>预览执行确认</button><button type="button" data-db-export>导出 CSV</button></div>
+        <div class="sql-edit-field">
+          <pre class="sql-line-numbers" aria-hidden="true"></pre>
+          <pre class="sql-highlight" aria-hidden="true"></pre>
+          <textarea aria-label="SQL 编辑区" aria-autocomplete="list" aria-controls="sql-completions" spellcheck="false">SELECT id, name, status FROM public.items;</textarea>
+          <ul id="sql-completions" role="listbox" aria-label="SQL 补全" hidden></ul>
+        </div>
+      </div>
+      <div class="sql-divider" role="separator" aria-label="SQL 编辑区高度" aria-orientation="horizontal" aria-valuemin="100" aria-valuemax="420" aria-valuenow="246" tabindex="0" hidden></div>
+      <div class="database-results">
+        <table><thead><tr><th>id</th><th>name</th><th>status</th><th class="database-filler" aria-hidden="true"></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="database-empty" hidden>没有结果</p>
+      </div>
+      <footer class="database-footer">
+        <span data-row-count></span>
+        <div><button type="button" data-db-previous disabled>上一页</button><span data-db-page>—</span><button type="button" data-db-next disabled>下一页</button><span data-db-truncation>预览值可能已截断</span></div>
+      </footer>
+    </section>
+  </template>
+  <template id="note-workspace">
+    <section class="note-workspace-preview">
+      <header class="feature-bar"><strong>▤ 便签示例</strong><span class="note-readonly" hidden>只读</span><div class="segments"><button type="button" aria-pressed="true">实时编辑</button><button type="button" aria-pressed="false">源码</button></div><button type="button" data-note-outline aria-expanded="false">大纲</button><button type="button" data-note-draft aria-pressed="false">试用编辑</button>
+        <details class="note-menu"><summary aria-label="便签操作">⋯</summary><div><button type="button" disabled>保存</button><button type="button" data-note-metadata>编辑便签</button><button type="button" data-note-import>导入 Markdown…</button><button type="button" data-note-export>导出 Markdown…</button></div></details>
+      </header>
+      <div class="note-draft-pane" hidden></div>
+      <p class="note-draft-status" role="status" hidden></p>
+      <div class="feature-bar feature-tools note-tools" role="toolbar" aria-label="便签工具栏">
+        <div><button type="button" disabled aria-label="撤销">↶</button><button type="button" disabled aria-label="重做">↷</button><button type="button" disabled aria-label="清除格式">◇</button></div>
+        <div><details class="note-menu"><summary>正文 ▾</summary><div>
+          <button type="button" disabled>正文</button><button type="button" disabled>标题 1</button><button type="button" disabled>标题 2</button><button type="button" disabled>标题 3</button><button type="button" disabled>标题 4</button><button type="button" disabled>标题 5</button><button type="button" disabled>标题 6</button>
+        </div></details></div>
+        <div><button type="button" disabled aria-label="加粗"><b>B</b></button><button type="button" disabled aria-label="斜体"><i>I</i></button><button type="button" disabled aria-label="删除线"><s>S</s></button><button type="button" disabled aria-label="行内代码">‹›</button></div>
+        <div><button type="button" disabled aria-label="无序列表">☷</button><button type="button" disabled aria-label="有序列表">≡</button><button type="button" disabled aria-label="任务列表">☑</button></div>
+        <div><button type="button" disabled aria-label="插入图片">▧</button><button type="button" disabled aria-label="插入表格">▦</button><button type="button" disabled aria-label="插入链接">∞</button><button type="button" disabled aria-label="引用">❝</button><button type="button" disabled aria-label="代码块">▣</button><button type="button" disabled aria-label="分割线">−</button></div>
+        <div><button type="button" data-note-find aria-label="查找和替换" aria-expanded="false">⌕</button><button type="button" disabled aria-label="保存">▣</button></div>
+      </div>
+      <div class="note-find" hidden><input type="search" aria-label="查找便签" placeholder="查找"><output></output><button type="button" data-note-previous aria-label="上一个匹配项">↑</button><button type="button" data-note-next aria-label="下一个匹配项">↓</button><input aria-label="替换文本" placeholder="替换"><button type="button" disabled>替换</button><button type="button" disabled>全部替换</button><button type="button" data-note-find-close aria-label="关闭查找">×</button></div>
+      <nav class="note-outline" aria-label="文档大纲" hidden></nav>
+      <article class="note-paper"><h1>部署记录</h1><p>记录上线前的检查步骤。</p><h2>检查服务状态</h2><pre>systemctl status app</pre><ul><li>检查日志</li><li>确认服务正常</li></ul></article>
+      <pre class="note-paper" hidden># 部署记录
+
+记录上线前的检查步骤。
+
+## 检查服务状态
+
+    systemctl status app
+
+- 检查日志
+- 确认服务正常</pre>
+    </section>
+  </template>
+  <template id="auth-workspace">
+    <section class="auth-workspace-preview">
+      <span class="auth-symbol" aria-hidden="true">⑥</span>
+      <h1>验证器示例</h1><p data-auth-panel-account></p>
+      <p class="auth-code" aria-label="验证码占位">••••••</p>
+      <progress aria-label="剩余时间占位" max="30" value="18"></progress>
+      <p class="preview-note">剩余 18 秒</p>
+      <div class="auth-actions"><button type="button" disabled>复制验证码</button><button type="button" data-preview-qr>生成二维码</button><button type="button" data-preview-auth-edit>编辑验证器</button></div>
+      <p class="preview-note">验证码由设备时间生成。密钥随加密工作区同步。</p>
+    </section>
+  </template>
+  <dialog id="settings-dialog" class="settings-sheet">
+    <aside class="settings-nav" aria-label="设置类别">
+      <strong>设置</strong>
+      <button type="button" data-settings="appearance" aria-current="true">◐ 外观</button>
+      <button type="button" data-settings="terminal">⌨ 终端</button>
+      <button type="button" data-settings="sync">↻ 同步</button>
+      <button type="button" data-settings="about">ⓘ 关于</button>
+    </aside>
+    <section class="settings-content">
+      <header class="settings-header"><h2 id="settings-title">外观</h2><button type="button" class="icon-button" data-dismiss="settings-dialog" aria-label="关闭">⊗</button></header>
+      <div data-settings-panel="appearance">
+        <h3>配色</h3>
+        <div class="themes">
+          <button type="button" data-theme="light" aria-pressed="false"><span class="theme-preview theme-light"></span>亮色</button>
+          <button type="button" data-theme="dark" aria-pressed="true"><span class="theme-preview theme-dark"></span>暗色</button>
+        </div>
+        <label>语言<select disabled><option>跟随系统</option><option>English</option><option>简体中文</option></select></label>
+        <p class="preview-note">已迁移的界面标签即时切换，不会断开 SSH 会话。</p>
+        <label class="check-row"><input id="settings-details" type="checkbox">工作区显示详情</label>
+        <div id="project-view-mode" class="interface-size"><span id="project-view-label">工作区视图</span><div class="segments" role="group" aria-labelledby="project-view-label"><button type="button" data-project-view="group" aria-pressed="true">分组视图</button><button type="button" data-project-view="category" aria-pressed="false">分类视图</button></div></div>
+        <label class="check-row"><input id="compact-toolbars" type="checkbox">紧凑工具栏和数据库视图</label>
+        <div class="interface-size"><span>界面字号</span><div class="segments" role="group" aria-label="界面字号"><button type="button" data-interface-size="-1">小</button><button type="button" data-interface-size="0" aria-pressed="true">标准</button><button type="button" data-interface-size="2">大</button></div></div>
+        <button id="restore-appearance" type="button">恢复默认</button>
+      </div>
+      <div data-settings-panel="terminal" hidden>
+        <label class="check-row"><input id="terminal-confirm-paste" type="checkbox" checked>粘贴含换行的文本前确认</label>
+        <label>等宽字体<select id="terminal-font"><option value="system">系统等宽</option><option>Menlo</option><option>Monaco</option><option>Source Code Pro</option></select></label>
+        <label>字号<input id="terminal-size" type="number" min="8" max="28" value="14"></label>
+        <pre class="settings-terminal">user@server ~ % ls -la
+Documents  Downloads  README.md
+连接成功 · UTF-8</pre>
+        <button type="button" id="restore-terminal">恢复默认</button><p class="preview-note">更改在本次运行中即时生效。</p>
+      </div>
+      <div data-settings-panel="sync" hidden>
+        <p id="sync-locked">请先在主窗口解锁本机资料，再打开同步设置。</p>
+        <div id="sync-settings-content" hidden>
+        <details class="settings-card" id="sync-encryption">
+          <summary id="sync-encryption-label">加密与自动解锁</summary>
+          <label>全局加密密码<input id="sync-password" type="password" autocomplete="off" placeholder="至少 6 个字符" disabled></label>
+          <label>确认密码<input id="sync-password-confirm" type="password" autocomplete="off" placeholder="再次输入相同密码" disabled></label>
+          <label class="check-row" id="sync-remember-row"><input id="sync-remember" type="checkbox" disabled>在本机保存密码，自动解锁</label>
+          <p class="preview-note">本机与云端共用；更换密码需成功同步或确认重建云端。</p>
+        </details>
+        <p class="preview-note" data-sync-demo>工作区自动同步所有分组、SSH、数据库连接和便签。</p>
+        <div class="segments sync-provider" data-sync-demo role="group" aria-label="同步存储">
+          <button type="button" data-sync="s3" aria-pressed="true">S3 / R2</button>
+          <button type="button" data-sync="onedrive" data-sync-demo aria-pressed="false">OneDrive</button>
+        </div>
+        <section class="settings-card" data-sync-panel="s3">
+          <header class="sync-heading"><strong>↻ 加密同步</strong><button type="button" id="sync-r2" disabled>使用 Cloudflare R2</button></header>
+          <p class="preview-note">R2 / 七牛 / S3 · 使用包含 Bucket 的 HTTPS API 地址</p>
+          <label>S3 服务地址<input id="sync-endpoint" placeholder="包含 Bucket 的 HTTPS Endpoint" disabled></label>
+          <div class="form-columns"><label>Region<input id="sync-region" placeholder="存储区域" disabled></label><label>目录前缀<input id="sync-prefix" placeholder="PocketSSH" disabled></label></div>
+          <div class="sync-credential">
+            <label for="sync-access-key">Access Key</label>
+            <input id="sync-access-key" type="password" placeholder="访问密钥 ID" autocomplete="off" spellcheck="false">
+            <button type="button" data-sync-reveal aria-controls="sync-access-key" aria-pressed="false" disabled>显示</button>
+            <button type="button" data-sync-copy aria-controls="sync-access-key" disabled>复制</button>
+          </div>
+          <div class="sync-credential">
+            <label for="sync-secret-key">Secret Key</label>
+            <input id="sync-secret-key" type="password" placeholder="访问密钥" autocomplete="off" spellcheck="false">
+            <button type="button" data-sync-reveal aria-controls="sync-secret-key" aria-pressed="false" disabled>显示</button>
+            <button type="button" data-sync-copy aria-controls="sync-secret-key" disabled>复制</button>
+          </div>
+          <details><summary>高级设置</summary><label>Bucket<input id="sync-bucket" placeholder="无法识别地址时填写" disabled></label></details>
+          <div class="actions"><button type="button" data-sync-action="test">预览测试连接</button><button type="button" data-sync-action="sync">预览同步</button></div>
+        </section>
+        <section class="settings-card" data-sync-panel="onedrive" data-sync-demo hidden>
+          <header class="sync-heading"><strong>OneDrive</strong><span id="onedrive-preview-state">○ 未登录</span></header>
+          <p class="preview-note">Microsoft 个人账户</p>
+          <div class="actions">
+            <button type="button" data-sync-action="login">预览登录</button>
+            <button type="button" data-onedrive-cancel hidden>取消登录</button>
+            <button type="button" data-sync-action="disconnect" hidden>断开</button>
+            <button type="button" data-onedrive-test hidden>测试连接</button>
+            <button type="button" data-sync-action="sync" hidden>预览同步</button>
+          </div>
+          <p class="preview-note">登录后，加密资料将同步到 PocketSSH 应用目录。</p>
+        </section>
+        <label data-sync-demo>预览结果<select id="sync-fixture-outcome"><option value="success">成功</option><option value="cancel">取消</option><option value="failure">失败</option><option value="conflict">版本冲突</option></select></label>
+        <label id="s3-auto-setting" class="check-row" hidden><input id="s3-auto-enabled" type="checkbox">自动同步 S3</label>
+        <p id="sync-preview-status" role="status"></p>
+        <button type="button" id="preview-quit-sync" data-sync-demo>预览退出同步</button>
+        <p class="preview-note" data-sync-demo>同步界面预览，暂不连接网络。</p>
+        </div>
+      </div>
+      <div data-settings-panel="about" hidden>
+        <header class="about-heading"><img src="assets/pocketssh.png" alt=""><div><h3>PocketSSH</h3><p id="version">版本 —（构建 —）</p></div></header>
+        <p>PocketSSH 是一款 SSH 客户端，提供会话管理、多标签终端、文件传输和加密同步。</p>
+        <button type="button" id="open-about-window">打开关于窗口</button>
+        <section class="about-release settings-card" aria-labelledby="about-release-title">
+          <h4 id="about-release-title">⇩ 版本更新</h4>
+          <div class="actions"><button id="check" type="button" disabled>检查更新</button><button id="release" type="button" disabled>查看发布页面</button></div>
+          <p role="status"><span id="result"></span> <strong id="latest"></strong></p>
+          <p id="release-feedback" role="status" hidden></p>
+          <p class="preview-note" id="about-update-note">更新检查通过 GitHub 获取正式发布版本，下载后手动安装。</p>
+        </section>
+      </div>
+    </section>
+  </dialog>
+  <dialog id="onedrive-rebuild">
+    <form method="dialog">
+      <h2>重建 OneDrive 同步空间</h2>
+      <p>用本机资料重建当前 OneDrive App Folder 的 PocketSSH 同步空间。</p>
+      <div class="actions"><button value="cancel" autofocus>取消</button><button value="rebuild">重建</button></div>
+    </form>
+  </dialog>
+  <dialog id="host-dialog">
+    <form id="host-form">
+      <h2 id="host-dialog-title">添加主机</h2>
+      <label>名称<input name="name" required autofocus></label>
+      <label>地址<input name="address" required></label>
+      <label>端口<input name="port" type="number" min="1" max="65535" required></label>
+      <label>用户名<input name="user" required></label>
+      <label>分组<input name="group" list="host-groups"></label>
+      <datalist id="host-groups"></datalist>
+      <label>认证资料
+        <select name="credentialMode">
+          <option value="keep">保留现有认证资料</option>
+          <option value="replace">保存新认证资料</option>
+          <option value="clear">清除已保存认证资料</option>
+        </select>
+      </label>
+      <fieldset id="saved-credential" hidden>
+        <legend>新认证资料</legend>
+        <label>密码<input name="password" type="password" autocomplete="off"></label>
+        <label>私钥文件<input name="keyFile" type="file"></label>
+        <label>私钥口令<input name="passphrase" type="password" autocomplete="off"></label>
+      </fieldset>
+      <p id="host-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" id="delete-host">删除主机</button>
+        <button type="button" data-dismiss="host-dialog">取消</button>
+        <button type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="session-menu" class="popover tab-context" aria-label="会话操作" hidden>
+    <button type="button" data-session-action="duplicate">新建同主机会话</button>
+    <button type="button" data-session-action="reconnect">重新连接</button>
+    <button type="button" data-session-action="rename">重命名标签</button>
+    <hr>
+    <button type="button" data-session-action="close-others" disabled>关闭其他标签</button>
+    <button type="button" data-session-action="close-right" disabled>关闭右侧标签</button>
+    <button type="button" data-session-action="close">关闭会话</button>
+    <hr>
+    <button type="button" data-session-action="upload">上传文件</button>
+  </div>
+  <dialog id="history-preview" class="history-sheet">
+    <header><strong id="history-title"></strong><span>终端历史快照</span><button type="button" data-dismiss="history-preview">关闭</button></header>
+    <div class="history-search">
+      <input id="history-query" type="search" placeholder="搜索终端内容" aria-label="搜索终端内容">
+      <output id="history-count">0 / 0</output>
+      <button id="history-previous" type="button" aria-label="上一个匹配项">⌃</button>
+      <button id="history-next" type="button" aria-label="下一个匹配项">⌄</button>
+    </div>
+    <div id="history-loading" class="history-state" role="status" hidden>正在读取历史…</div>
+    <div id="history-error" class="history-state" hidden><span role="status">无法读取完整历史，正在显示当前屏幕内容。</span><button id="history-retry" type="button">重试</button></div>
+    <pre id="history-text" tabindex="0"></pre>
+    <p class="preview-note">当前屏幕预览，尚未读取完整终端历史。</p>
+  </dialog>
+  <dialog id="session-dialog">
+    <h2 id="session-title">会话操作</h2>
+    <form id="rename-session">
+      <label>标签名称<input name="nickname" autofocus></label>
+      <div class="actions">
+        <button type="button" data-dismiss="session-dialog">取消</button>
+        <button type="submit">重命名</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="auth-qr-preview" class="native-sheet qr-sheet" aria-labelledby="auth-qr-title">
+    <h2 id="auth-qr-title">验证器二维码</h2>
+    <p>验证器示例</p>
+    <div class="qr-placeholder">二维码预览占位</div>
+    <p class="preview-note">请使用其他验证器扫描。二维码包含密钥，请勿分享给他人。</p>
+    <button type="button" data-dismiss="auth-qr-preview">关闭</button>
+  </dialog>
+  <dialog id="upload-preview" class="native-sheet upload-sheet" aria-labelledby="upload-title">
+    <header class="sheet-heading"><span class="sheet-symbol" aria-hidden="true">⇧</span><div><h2 id="upload-title">上传文件</h2><p id="upload-session-title"></p></div></header>
+    <ul id="upload-files" class="upload-file-list" aria-label="待上传文件"><li>尚未选择文件</li></ul>
+    <label class="upload-picker">选择文件<input id="upload-file-picker" type="file" multiple></label>
+    <button id="upload-native-picker" type="button" hidden>选择文件</button>
+    <label>远端目录<input id="upload-directory" placeholder="输入目标路径"></label>
+    <p class="preview-note">默认使用当前会话目录，可手动修改。同名文件会询问覆盖或跳过。仅支持普通文件。</p>
+    <p class="preview-note upload-preview-status">界面预览，暂不上传文件。</p>
+    <div class="actions"><button type="button" data-dismiss="upload-preview">取消</button><button id="upload-simulate" type="button">预览同名冲突</button><button id="upload-submit" type="button" class="primary-button" disabled>上传</button></div>
+  </dialog>
+  <dialog id="upload-conflict-preview" class="native-sheet" aria-labelledby="upload-conflict-title">
+    <header class="sheet-heading"><span class="sheet-symbol" aria-hidden="true">⚠</span><div><h2 id="upload-conflict-title">远程文件已存在</h2><p id="upload-conflict-path"></p></div></header>
+    <label class="check-row"><input id="upload-conflict-apply-batch" type="checkbox">应用到本批所有同名文件</label>
+    <p class="preview-note">界面预览</p>
+    <div class="actions">
+      <button type="button" data-upload-choice="skip" autofocus>跳过</button>
+      <button type="button" data-upload-choice="replace">覆盖</button>
+      <button type="button" data-upload-choice="cancel">取消上传</button>
+    </div>
+  </dialog>
+  <dialog id="upload-result-preview" class="native-sheet" aria-labelledby="upload-result-title">
+    <header class="sheet-heading"><span class="sheet-symbol" aria-hidden="true">⇧</span><div><h2 id="upload-result-title"></h2><p id="upload-result-description">模拟上传结果</p></div></header>
+    <output id="upload-result-counts"></output>
+    <div class="actions"><button type="button" data-dismiss="upload-result-preview">关闭</button></div>
+  </dialog>
+  <dialog id="sync-rebuild-preview" class="native-sheet" aria-labelledby="sync-rebuild-title" aria-describedby="sync-rebuild-reason sync-rebuild-warning">
+    <h2 id="sync-rebuild-title">服务器同步版本不匹配</h2>
+    <p id="sync-rebuild-reason" hidden></p>
+    <dl class="sync-rebuild-summary">
+      <div><dt>目标</dt><dd id="sync-rebuild-endpoint"></dd></div>
+      <div><dt>目录</dt><dd id="sync-rebuild-prefix"></dd></div>
+      <div><dt>本机主机</dt><dd id="sync-rebuild-host-count"></dd></div>
+    </dl>
+    <p id="sync-rebuild-warning">重建会以本机资料替换云端副本。仅存在于云端的资料不会合并。其他设备需要使用新版客户端和相同密码。</p>
+    <p class="preview-note" data-sync-demo>界面预览，云端资料不会更改。</p>
+    <div class="actions"><button type="button" id="sync-rebuild-confirm" disabled>用本机资料重建</button><button type="button" id="sync-rebuild-cancel" autofocus>取消</button></div>
+  </dialog>
+  <dialog id="quit-sync-preview" class="native-sheet quit-sync-sheet" aria-labelledby="quit-sync-title">
+    <progress aria-label="同步进度"></progress>
+    <h2 id="quit-sync-title">正在同步，即将退出</h2>
+    <p>同步完成后将自动退出，请稍候。</p>
+    <p class="preview-note">正在保存云端资料…</p>
+    <div class="actions"><button type="button" data-dismiss="quit-sync-preview">关闭预览</button><button type="button" id="preview-quit-sync-error">预览同步失败</button></div>
+  </dialog>
+  <dialog id="quit-sync-error" class="native-sheet" aria-labelledby="quit-sync-error-title">
+    <h2 id="quit-sync-error-title">退出前同步失败</h2>
+    <p>示例原因：无法连接同步服务，云端资料未更新。</p>
+    <p>本机加密资料已保留。是否仍然退出？</p>
+    <p class="preview-note">界面预览。仍然退出不会关闭当前应用。</p>
+    <div class="actions"><button type="button" data-quit-choice="cancel" autofocus>取消退出</button><button type="button" data-quit-choice="exit">仍然退出</button></div>
+  </dialog>
+  <dialog id="s3-exit-progress" class="native-sheet quit-sync-sheet" aria-labelledby="s3-exit-progress-title">
+    <h2 id="s3-exit-progress-title">正在同步，即将退出</h2><progress aria-label="正在同步"></progress>
+  </dialog>
+  <dialog id="s3-exit-error" class="native-sheet" aria-labelledby="s3-exit-error-title">
+    <h2 id="s3-exit-error-title">退出前同步失败</h2>
+    <p id="s3-exit-reason"></p><p>本机加密资料已保留。是否仍然退出？</p>
+    <div class="actions"><button type="button" value="cancel" autofocus>取消退出</button><button type="button" value="exit">仍然退出</button></div>
+  </dialog>
+  <dialog id="vault-dialog" class="unlock-surface">
+    <form id="vault-form">
+      <header class="sheet-heading">
+        <span class="sheet-symbol" aria-hidden="true">♙</span>
+        <div><h2>解锁 PocketSSH</h2><p>本机资料与云端同步共用加密密码</p></div>
+      </header>
+      <p>输入统一加密密码后，本次运行无需再次解锁。</p>
+      <label>统一加密密码<input name="password" type="password" placeholder="至少 6 个字符" autocomplete="off" required autofocus></label>
+      <label class="check-row"><input name="remember" type="checkbox" disabled>在本机保存密码，自动解锁</label>
+      <p class="preview-note">开发版仅使用独立目录中的工作区副本。</p>
+      <button id="show-create-workspace" type="button">预览首次创建界面</button>
+      <button id="show-auto-unlock-failure" type="button">预览自动解锁失败</button>
+      <p id="vault-error" role="alert" hidden></p>
+      <div class="actions native-actions">
+        <button type="button" data-dismiss="vault-dialog">取消</button>
+        <button id="vault-import-remembered" type="button" hidden>使用已保存密码导入</button>
+        <button id="vault-import-new" type="button" hidden>新建工作区</button>
+        <button type="submit" class="primary-button">解锁</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="connect-dialog" class="native-sheet" aria-labelledby="connect-title">
+    <form id="connect-form">
+      <header class="sheet-heading">
+        <span class="sheet-symbol" aria-hidden="true">›_</span>
+        <div><h2 id="connect-title">SSH 连接</h2><p>主机与认证</p></div>
+      </header>
+      <label>连接名称<input name="displayName" placeholder="例如：生产服务器" autofocus></label>
+      <div class="form-columns address-columns">
+        <label>主机地址<input name="address" placeholder="IP 地址或主机名" required></label>
+        <label>端口<input name="port" type="number" min="1" max="65535" value="22" required></label>
+      </div>
+      <div class="form-columns">
+        <label>用户名<input name="username" placeholder="SSH 用户名" required></label>
+        <label>分组<input name="connectionGroup" placeholder="未分组"></label>
+      </div>
+      <div class="authentication-method">
+        <span>认证方式</span>
+        <div class="segments" role="group" aria-label="认证方式">
+          <button type="button" data-auth="password" aria-pressed="true">密码</button>
+          <button type="button" data-auth="key" aria-pressed="false">私钥</button>
+        </div>
+      </div>
+      <div id="connect-password">
+        <label for="ssh-password">认证密码</label>
+        <div class="password-row">
+          <input id="ssh-password" name="password" type="password" autocomplete="off" placeholder="SSH 密码">
+          <button id="toggle-ssh-password" class="icon-button" type="button" aria-label="显示密码" aria-pressed="false">◉</button>
+        </div>
+      </div>
+      <div id="connect-private-key" hidden>
+        <label>私钥内容<textarea name="pem" class="private-key-input" rows="4" placeholder="粘贴多行私钥" autocomplete="off" spellcheck="false"></textarea></label>
+        <label>导入私钥<input name="keyFile" type="file"></label>
+        <label>私钥口令<input name="passphrase" type="password" autocomplete="off"></label>
+      </div>
+      <label class="check-row"><input name="saveHost" type="checkbox">保存主机</label>
+      <label class="check-row"><input name="remember" type="checkbox" disabled>在本机加密保存凭据</label>
+      <p id="connect-error" role="alert" hidden></p>
+      <div class="actions native-actions">
+        <button type="button" data-dismiss="connect-dialog">取消</button>
+        <button id="save-ssh-host" type="button" disabled>保存</button>
+        <button type="submit" class="primary-button">连接</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="trust-dialog">
+    <h2>验证主机指纹</h2>
+    <p id="trust-host"></p>
+    <code id="fingerprint"></code>
+    <p>请通过可信渠道核对指纹。确认后在本次应用运行期间记住该指纹。</p>
+    <div class="actions">
+      <button id="reject" autofocus>拒绝</button>
+      <button id="accept">信任并继续</button>
+    </div>
+  </dialog>
+  <dialog id="paste-dialog">
+    <h2>粘贴到终端</h2>
+    <p>多行文本可能立即执行命令。</p>
+    <pre id="paste-preview" aria-label="待粘贴内容预览"></pre>
+    <div class="actions">
+      <button data-dismiss="paste-dialog" autofocus>取消</button>
+      <button id="paste-trim">移除末尾换行</button>
+      <button id="paste-all">原样粘贴</button>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src tauri://localhost http://tauri.localhost https://tauri.localhost; style-src tauri://localhost http://tauri.localhost https://tauri.localhost 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="editor-engine/editor.css">
+  <script defer src="note-editor-bridge.js"></script>
+  <script defer src="editor-engine/editor.js"></script>
+</head>
+<body>
+  <nav id="format" role="toolbar" aria-label="便签工具栏"></nav>
+  <div id="panes"><main id="edit"></main><article id="read" tabindex="0"></article></div>
+</body>
+</html>

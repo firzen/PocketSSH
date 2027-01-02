@@ -153,8 +153,9 @@ pub(super) async fn run(
     let mut hashes = Vec::new();
     for (name, kind, key) in &fields {
         let col = quote(name);
+        // Qualify sort keys so ORDER BY uses the original column type.
         if key == "PRI" {
-            order.push(col.clone());
+            order.push(format!("t.{col}"));
         }
         hashes.push(format!("COALESCE(SHA2(CAST({col} AS BINARY),256),'-')"));
         if kind.ends_with("blob") || kind.ends_with("binary") {
@@ -169,7 +170,7 @@ pub(super) async fn run(
             return Err("筛选列无效".into());
         }
         let sql = format!(
-            "SELECT LEFT(CAST({} AS CHAR),65537) FROM {relation} WHERE {hash}=? LIMIT 1",
+            "SELECT LEFT(CAST({} AS CHAR),65537) FROM {relation} AS t WHERE {hash}=? LIMIT 1",
             quote(name)
         );
         let value = sqlx::query_scalar::<_, Option<String>>(&sql)
@@ -183,7 +184,7 @@ pub(super) async fn run(
             json!({"value":value.map(|s|s.chars().take(65536).collect::<String>()),"limited":limited}),
         );
     }
-    cols.push(hash);
+    cols.push(hash.clone());
     let mut clauses = String::new();
     if let Some(name) = r["filter_column"].as_str().filter(|s| !s.is_empty()) {
         if !valid(name) {
@@ -200,7 +201,7 @@ pub(super) async fn run(
         if !valid(name) {
             return Err("排序列无效".into());
         }
-        let col = quote(name);
+        let col = format!("t.{}", quote(name));
         order.retain(|v| v != &col);
         order.insert(
             0,
@@ -214,14 +215,15 @@ pub(super) async fn run(
             ),
         );
     }
-    if !order.is_empty() {
-        clauses.push_str(&format!(" ORDER BY {}", order.join(",")));
+    if !fields.iter().any(|field| field.2 == "PRI") {
+        order.push(hash.clone());
     }
+    clauses.push_str(&format!(" ORDER BY {}", order.join(",")));
     let offset = r["offset"].as_u64().unwrap_or(0).min(1000000);
     let mut result = mysql_query(
         c,
         &format!(
-            "SELECT {} FROM {relation}{clauses} LIMIT 21 OFFSET {offset}",
+            "SELECT {} FROM {relation} AS t{clauses} LIMIT 21 OFFSET {offset}",
             cols.join(",")
         ),
         20,

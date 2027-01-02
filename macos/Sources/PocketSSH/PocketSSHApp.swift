@@ -202,10 +202,18 @@ struct ConnectSheet: View {
     @State private var password = ""
     @State private var pem = ""
     @State private var passphrase = ""
+    #if WORKSPACE_BASELINE
+    @State private var save = false
+    @State private var remember = false
+    #else
     @State private var save = true
     @State private var remember = true
+    #endif
     @State private var error = ""
     private func finish(connect: Bool) {
+        #if WORKSPACE_BASELINE
+        dismiss()
+        #else
         host.address = host.address.trimmingCharacters(in:.whitespacesAndNewlines)
         host.user = host.user.trimmingCharacters(in:.whitespacesAndNewlines)
         for (invalid,field,message) in [(host.address.isEmpty,"address","请输入主机地址"),(host.user.isEmpty,"user","请输入用户名"),(!(1...65535).contains(host.port),"port","端口必须为 1–65535"),(keyMode && pem.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,"pem","请输入或导入私钥")] {
@@ -220,6 +228,7 @@ struct ConnectSheet: View {
             catch { self.error = error.localizedDescription; return }
         }
         password = "";pem = "";passphrase = "";dismiss()
+        #endif
     }
     var body: some View {
         let _ = uiLocale
@@ -237,6 +246,7 @@ struct ConnectSheet: View {
             Divider().overlay(Chrome.stroke).padding(.vertical,4)
             Picker(L("认证方式"),selection:$keyMode) { Text(L("密码")).tag(false); Text(L("私钥")).tag(true) }.pickerStyle(.segmented)
             if keyMode {
+                #if !WORKSPACE_BASELINE
                 HStack { Spacer(); Button(L("导入私钥")) {
                     let panel = NSOpenPanel(); panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
                     if panel.runModal() == .OK, let url = panel.url {
@@ -244,6 +254,7 @@ struct ConnectSheet: View {
                         catch { self.error = L("无法读取私钥文件") }
                     }
                 }}
+                #endif
                 ProtectedKeyField(title: L("私钥内容"), placeholder: L("私钥内容（粘贴）"), value: $pem, multiline: true)
                     .focused($invalidField, equals: "pem")
                 ProtectedKeyField(title: L("私钥口令（可留空）"), placeholder: "", value: $passphrase)
@@ -334,7 +345,11 @@ struct SessionPanel: View {
 struct SyncSheet: View {
     @Environment(\.locale) private var uiLocale
     @ObservedObject var workspace: WorkspaceModel
+    #if WORKSPACE_BASELINE
+    @State private var config = S3Settings(endpoint:"https://storage.example.invalid/demo",region:"auto")
+    #else
     @State private var config = S3Settings()
+    #endif
     @Binding var password: String
     @Binding var confirm: String
     var rememberPassword: Bool
@@ -344,6 +359,7 @@ struct SyncSheet: View {
     @State private var testing = false
     @State private var status = ""
     func run(test: Bool, rebuild: Bool = false) {
+        #if !WORKSPACE_BASELINE
         guard !busy else { return }
         if !test && (password.count < 6 || password != confirm) { status = L("请输入至少 6 个字符的加密密码，并确认两次一致"); return }
         testing = test; busy = true
@@ -364,6 +380,7 @@ struct SyncSheet: View {
             }
             busy = false
         }
+        #endif
     }
     private func actionLabel(_ title:String,loading:Bool) -> some View {
         Text(title)
@@ -411,7 +428,18 @@ struct SyncSheet: View {
             .padding(.horizontal,16).padding(.vertical,10)
         }.font(.system(size:12)).controlSize(.small).frame(maxWidth:.infinity).background(Chrome.panel,in:RoundedRectangle(cornerRadius:10))
         .interactiveDismissDisabled(busy)
+        #if WORKSPACE_BASELINE
+        .task {
+            guard CommandLine.arguments.contains("--baseline-sync-rebuild") else { return }
+            try? await Task.sleep(for:.milliseconds(400))
+            guard !Task.isCancelled else { return }
+            rebuildReason = "合成状态：云端同步格式版本不匹配。"
+            status = rebuildReason
+            showRebuild = true
+        }
+        #else
         .onAppear { do { if let data = try Vault.read("s3.v1") { config = try JSONDecoder().decode(S3Settings.self,from:data) } } catch { status = L("无法读取本机加密配置") } }
+        #endif
         .alert(L("服务器同步版本不匹配"),isPresented:$showRebuild) {
             Button(L("取消"),role:.cancel) {}
             Button(L("用本机资料重建"),role:.destructive) {run(test:false,rebuild:true)}
@@ -544,6 +572,15 @@ private struct SyncField<Content:View>:View {
     }
 }
 
+@MainActor private func quitSyncFailureAlert(_ message: String) -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = L("退出同步失败")
+    alert.informativeText = message + L("\n本机资料已保留。")
+    alert.addButton(withTitle:L("取消退出"))
+    alert.addButton(withTitle:L("仍然退出"))
+    return alert
+}
+
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
     private let quitProgress = QuitSyncProgress()
@@ -568,10 +605,7 @@ private struct SyncField<Content:View>:View {
             }
             catch {
                 quitProgress.close()
-                let alert = NSAlert(); alert.messageText = L("退出同步失败")
-                alert.informativeText = error.localizedDescription + L("\n本机资料已保留。")
-                alert.addButton(withTitle:L("取消退出")); alert.addButton(withTitle:L("仍然退出"))
-                quit = alert.runModal() == .alertSecondButtonReturn
+                quit = quitSyncFailureAlert(error.localizedDescription).runModal() == .alertSecondButtonReturn
             }
             quitProgress.close()
             terminating = false
@@ -599,6 +633,81 @@ private struct SyncField<Content:View>:View {
         }
     }
 }
+#if WORKSPACE_BASELINE
+@main struct WorkspaceBaselineApp: App {
+    @ObservedObject private var prefs: AppPreferences
+    @NSApplicationDelegateAdaptor(BaselineAppDelegate.self) private var appDelegate
+
+    init() {
+        precondition(Bundle.main.bundleIdentifier?.hasPrefix("com.example.pocketssh.baseline.") == true,
+                     "Use scripts/capture-swiftui-workspace-baseline.sh")
+        UserDefaults.standard.set("zh", forKey: "language")
+        UserDefaults.standard.set("dark", forKey: "appearance")
+        prefs = AppPreferences.shared
+        if CommandLine.arguments.contains("--baseline-about") {
+            prefs.section = "关于"
+        } else if showsSync {
+            prefs.section = "同步"
+        }
+    }
+
+    private var showsSync: Bool {
+        CommandLine.arguments.contains("--baseline-sync") || CommandLine.arguments.contains("--baseline-sync-rebuild")
+    }
+
+    private var showsPreferences: Bool {
+        showsSync || CommandLine.arguments.contains("--baseline-settings") || CommandLine.arguments.contains("--baseline-about")
+    }
+
+    var body: some Scene {
+        Window(showsPreferences ? L("设置") : "PocketSSH · SwiftUI Baseline", id: "workspace") {
+            Group {
+                if showsPreferences {
+                    PreferencesView(workspace: WorkspaceModel.shared)
+                } else {
+                    Workspace().background(BaselineWindowSize())
+                }
+            }
+            .environment(\.locale, prefs.locale)
+            .preferredColorScheme(prefs.scheme)
+            .onAppear { prefs.apply() }
+        }
+        .defaultSize(width: showsPreferences ? 711 : 1120, height: showsPreferences ? 620 : 740)
+        .windowResizability(showsPreferences ? .contentSize : .automatic)
+    }
+}
+
+@MainActor private final class BaselineAppDelegate: NSObject, NSApplicationDelegate {
+    private let quitProgress = QuitSyncProgress()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: false)
+        DispatchQueue.main.async {
+            if CommandLine.arguments.contains("--baseline-quit-sync-error") {
+                quitSyncFailureAlert("合成状态：无法连接到同步服务。").runModal()
+            } else if CommandLine.arguments.contains("--baseline-quit-sync-progress") {
+                self.quitProgress.show()
+            }
+        }
+    }
+}
+
+private struct BaselineWindowSize: NSViewRepresentable {
+    final class WindowProbe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            window.isRestorable = false
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1120, height: 740)), display: true)
+            window.center()
+        }
+    }
+
+    func makeNSView(context: Context) -> WindowProbe { WindowProbe() }
+    func updateNSView(_ view: WindowProbe, context: Context) {}
+}
+#else
 @main struct PocketSSHApp: App {
     init() {
         let fontBundle = Bundle.main.url(forResource:"PocketSSH_PocketSSH",withExtension:"bundle")
@@ -632,3 +741,5 @@ private struct SyncField<Content:View>:View {
         Settings { PreferencesView(workspace:WorkspaceModel.shared).environment(\.locale,prefs.locale) }
     }
 }
+
+#endif
